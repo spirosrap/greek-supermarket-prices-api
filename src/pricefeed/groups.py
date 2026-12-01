@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -35,6 +36,13 @@ class ProductGroup:
 class GroupIndex:
     groups: dict[str, ProductGroup]
     by_source: dict[str, str]
+    ids: tuple[str, ...]
+
+    def page(self, limit: int, cursor: str) -> tuple[list[ProductGroup], str | None]:
+        start = bisect_right(self.ids, cursor)
+        ids = self.ids[start:start + limit + 1]
+        next_cursor = ids[limit - 1] if len(ids) > limit else None
+        return [self.groups[group_id] for group_id in ids[:limit]], next_cursor
 
 
 def load_product_groups(path: Path) -> GroupIndex:
@@ -74,4 +82,4 @@ def load_product_groups(path: Path) -> GroupIndex:
         if len({member.retailer for member in members}) < 2:
             raise ValueError("Product group needs at least two different retailers")
         groups[group_id] = ProductGroup(group_id, note.strip(), tuple(members))
-    return GroupIndex(groups, by_source)
+    return GroupIndex(groups, by_source, tuple(sorted(groups)))
