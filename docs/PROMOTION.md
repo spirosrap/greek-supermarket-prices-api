@@ -21,4 +21,4 @@ The new source runs beside Kalathi Timon. It must not replace the existing PosoK
 - API load, source request budget, error telemetry, backups, and recovery tested on the intended host.
 - A reviewed comparison and an explicit cutover decision for Kalathi Timon. Existing refresh stays enabled during shadow operation.
 
-These are acceptance criteria, not claims about the current pilot. The pilot intentionally collects only a small AB sample and has no production deployment or hourly collection schedule.
+These are acceptance criteria, not claims about the current pilot. The default AB collection remains a 24-product sample; the full-catalogue mode has been used for a one-off local comparison. There is no production deployment or scheduled collection.
