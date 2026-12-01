@@ -161,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.review_queue.parent.mkdir(parents=True, exist_ok=True)
                 with args.review_queue.open("w", encoding="utf-8", newline="") as handle:
                     columns = ("posokanei_id", "posokanei_name", "posokanei_price_cents", "sku",
-                               "retailer_name", "retailer_price_cents", "source_url",
+                               "retailer_name", "retailer_manufacturer", "retailer_price_cents", "source_url",
                                "title_score", "same_numeric_tokens", "same_pack", "same_price")
                     writer = csv.DictWriter(handle, fieldnames=columns)
                     writer.writeheader()

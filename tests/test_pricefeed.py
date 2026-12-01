@@ -32,7 +32,7 @@ from pricefeed.http import SourceHTTP, SourceUnavailable
 from pricefeed.regional import combine_regional_audits
 from pricefeed.sklavenitis import parse_product
 from pricefeed.sklavenitis_catalog import collect_sklavenitis, parse_listing_page
-from pricefeed.storage import SCHEMA, compare_snapshots, latest, list_quotes, open_db, publish
+from pricefeed.storage import SCHEMA, compare_snapshots, latest, list_quotes, open_db, publish, search_quotes
 
 
 NOW = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -395,6 +395,102 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(result["linked_products"], 1)
             self.assertEqual(result["links"][0]["method"], "source_manufacturer_title")
             self.assertEqual(result["unresolved"][0]["id"], "p2")
+
+    def test_ab_review_queue_searches_manufacturer_without_confirming_identity(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quotes = (Quote("ab", "12345", "Olive Oil Extra Virgin 500ml", 450, "EUR", "piece",
+                            "https://www.ab.gr/p/12345", NOW, manufacturer="ACME"),
+                      Quote("ab", "12346", "Olive Oil Extra Virgin 500ml", 450, "EUR", "piece",
+                            "https://www.ab.gr/p/12346", NOW, manufacturer="OTHER"))
+            publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                  "storefront_sitemap_unverified", "ab:sitemap-all",
+                                  NOW, 2, 2, quotes))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "ab_vasilopoulos", "products": [
+                {"id": "p1", "name": "ACME Olive Oil Virgin 500ml",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 4.50}]},
+            ]}), encoding="utf-8")
+            audit = audit_capture(db, capture, "ab", baseline_retailer="ab_vasilopoulos")
+            self.assertEqual(audit["linked_products"], 0)
+            queue = review_queue(db, audit)
+            self.assertEqual([row["sku"] for row in queue], ["12345"])
+            self.assertEqual(queue[0]["retailer_manufacturer"], "ACME")
+
+    def test_ab_saved_search_uses_manufacturer_and_keeps_brands_distinct(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quotes = (Quote("ab", "12345", "Rice Basmati 500g", 130, "EUR", "piece",
+                            "https://www.ab.gr/p/12345", NOW, manufacturer="WORLD'S MARKET"),
+                      Quote("ab", "12346", "Rice Basmati 500g", 357, "EUR", "piece",
+                            "https://www.ab.gr/p/12346", NOW, manufacturer="BALI"))
+            snapshot_id = publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                                "storefront_sitemap_unverified", "ab:sitemap-all",
+                                                NOW, 2, 2, quotes))
+            items, _ = search_quotes(db, snapshot_id, "bali basmati", 10, "")
+            self.assertEqual([item["sku"] for item in items], ["12346"])
+            items, _ = search_quotes(db, snapshot_id, "world basmati", 10, "")
+            self.assertEqual([item["sku"] for item in items], ["12345"])
+
+    def test_ab_reordered_manufacturer_title_requires_same_words_and_unique_sku(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quotes = (Quote("ab", "12345", "Milk Blue 500g", 190, "EUR", "piece",
+                            "https://www.ab.gr/p/12345", NOW, manufacturer="BRAND"),
+                      Quote("ab", "12346", "Milk Blue 500g", 190, "EUR", "piece",
+                            "https://www.ab.gr/p/12346", NOW, manufacturer="OTHER"))
+            publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                  "storefront_sitemap_unverified", "ab:sitemap-all",
+                                  NOW, 2, 2, quotes))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "ab_vasilopoulos", "products": [
+                {"id": "p1", "name": "BRAND Blue Milk 500g",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 2.00}]},
+                {"id": "p2", "name": "BRAND Blue Milk 250g",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 1.50}]},
+            ]}), encoding="utf-8")
+            audit = audit_capture(db, capture, "ab", baseline_retailer="ab_vasilopoulos")
+            self.assertEqual(audit["linked_products"], 1)
+            self.assertEqual(audit["links"][0]["method"], "source_manufacturer_same_tokens")
+            self.assertFalse(audit["links"][0]["same_price"])
+            self.assertEqual(audit["unresolved"][0]["id"], "p2")
+
+    def test_ab_reordered_candidate_does_not_displace_exact_link(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                  "storefront_sitemap_unverified", "ab:sitemap-all",
+                                  NOW, 1, 1, (Quote("ab", "12345", "Milk Blue 500g", 190,
+                                                   "EUR", "piece", "https://www.ab.gr/p/12345",
+                                                   NOW, manufacturer="BRAND"),)))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "ab_vasilopoulos", "products": [
+                {"id": "p1", "name": "BRAND Milk Blue 500g",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 1.90}]},
+                {"id": "p2", "name": "BRAND Blue Milk 500g",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 1.90}]},
+            ]}), encoding="utf-8")
+            audit = audit_capture(db, capture, "ab", baseline_retailer="ab_vasilopoulos")
+            self.assertEqual(audit["linked_products"], 1)
+            self.assertEqual(audit["links"][0]["posokanei_id"], "p1")
+            self.assertEqual(audit["unresolved"][0]["reason"], "claimed_by_stronger_match")
+
+    def test_ab_canonical_manufacturer_match_requires_equal_explicit_pack(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quotes = (Quote("ab", "12345", "Oil Olive 500gr", 190, "EUR", "piece",
+                            "https://www.ab.gr/p/12345", NOW, manufacturer="BRAND"),
+                      Quote("ab", "12346", "Juice 1.5lt", 250, "EUR", "piece",
+                            "https://www.ab.gr/p/12346", NOW, manufacturer="BRAND"))
+            publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                  "storefront_sitemap_unverified", "ab:sitemap-all",
+                                  NOW, 2, 2, quotes))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "ab_vasilopoulos", "products": [
+                {"id": "p1", "name": "BRAND Olive Oil 500g",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 1.90}]},
+                {"id": "p2", "name": "BRAND Juice 5.1lt",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 2.50}]},
+            ]}), encoding="utf-8")
+            audit = audit_capture(db, capture, "ab", baseline_retailer="ab_vasilopoulos")
+            self.assertEqual(audit["linked_products"], 1)
+            self.assertEqual(audit["links"][0]["method"], "source_manufacturer_canonical_tokens")
+            self.assertEqual(audit["unresolved"][0]["id"], "p2")
 
     def test_open_db_adds_manufacturer_to_existing_quotes_table(self):
         with tempfile.TemporaryDirectory() as tmp:
