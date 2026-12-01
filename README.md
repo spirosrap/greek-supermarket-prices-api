@@ -10,7 +10,7 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
-| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Third same-day full local run saved 15,301 priced SKUs with manufacturer; 1,019 of 3,631 priced PosoKanei AB listings linked before the later review batches, 2,042 with 1,023 additional local reviews, 1,589 unresolved; multi-day freshness and completeness remain unverified |
+| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Third same-day full local run saved 15,301 priced SKUs with manufacturer; 1,019 of 3,631 priced PosoKanei AB listings linked before the later review batches, 2,085 with 1,066 additional local reviews, 1,546 unresolved; multi-day freshness and completeness remain unverified |
 | Sklavenitis | Public product sitemap, category pages, and public region previews | Explicit full local passes; no production schedule | Five eMarket hubs saved 17,157 distinct priced SKUs in separate local databases; 3,328 of 6,111 PosoKanei priced listings conservatively linked in at least one hub after a focused review, 2,783 unresolved |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
@@ -149,6 +149,8 @@ The [AB repeatability check](docs/AB_REPEATABILITY_2026-12-01.md) compares two f
 [The AB identity gap follow-up](docs/AB_IDENTITY_GAP_FOLLOWUP_2026-12-01.md) records 232 further reviewed links, including direct catalogue discoveries and separate price-difference identities, leaving 1,736 priced listings unresolved.
 
 [The AB distinctive-title follow-up](docs/AB_DISTINCTIVE_TITLE_FOLLOWUP_2026-12-01.md) records 147 further text-reviewed links, reaching 2,042 confirmed local identities while leaving 1,589 priced listings unresolved.
+
+[The AB visual coverage follow-up](docs/AB_VISUAL_COVERAGE_FOLLOWUP_2026-12-01.md) records 43 more image-reviewed links, three rejected near-matches, and the remaining 1,546-listing identity gap.
 
 Run the offline test suite with:
 
