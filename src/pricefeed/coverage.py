@@ -94,7 +94,9 @@ def read_capture(path: Path, retailer: str) -> tuple[list[dict], int]:
         if not selected:
             unpriced += 1
             continue
+        brand = product.get("brand")
         priced.append({"id": product_id, "name": name.strip(),
+                       "brand": brand.strip() if isinstance(brand, str) else None,
                        "price_cents": _price_cents(selected[0].get("price"))})
     return priced, unpriced
 
@@ -184,7 +186,17 @@ def audit_capture(connection: sqlite3.Connection, capture: Path, retailer: str,
         methods = ("exact_title", "compact_title", "same_tokens", "canonical_tokens",
                    "extra_manufacturer_prefix", "source_manufacturer_title",
                    "source_manufacturer_same_tokens", "source_manufacturer_canonical_tokens")
-        for index, key, method in zip(indexes, keys, methods):
+        checks = list(zip(indexes, keys, methods))
+        if retailer == "ab" and product["brand"]:
+            brand_words = _words(product["brand"])
+            title_words = _words(product["name"])
+            if brand_words and title_words[:len(brand_words)] == brand_words:
+                remainder_keys = _keys(" ".join(title_words[len(brand_words):]))
+                checks.extend((
+                    (indexes[5], remainder_keys[0], "parent_brand_manufacturer_title"),
+                    (indexes[6], remainder_keys[2], "parent_brand_manufacturer_same_tokens"),
+                ))
+        for index, key, method in checks:
             candidates = index.get(key, set()) - rejected_by_id[product["id"]]
             if method == "source_manufacturer_canonical_tokens":
                 pack = _pack_signature(product["name"])
@@ -216,7 +228,9 @@ def audit_capture(connection: sqlite3.Connection, capture: Path, retailer: str,
         def rank(product_id: str) -> int:
             method = proposed[product_id][1]
             return {"source_manufacturer_same_tokens": 1,
-                    "source_manufacturer_canonical_tokens": 2}.get(method, 0)
+                    "source_manufacturer_canonical_tokens": 2,
+                    "parent_brand_manufacturer_title": 3,
+                    "parent_brand_manufacturer_same_tokens": 4}.get(method, 0)
 
         strongest_rank = min(rank(product_id) for product_id in product_ids)
         stronger = [product_id for product_id in product_ids
@@ -309,7 +323,7 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
         candidates: set[str] = set()
         for token in rare:
             candidates.update(inverted[token])
-        ranked: list[tuple[float, str]] = []
+        ranked: list[tuple[float, str, bool]] = []
         normalized = " ".join(_words(product["name"]))
 
         def candidate_score(title: str) -> float:
@@ -319,25 +333,37 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
             similarity = SequenceMatcher(None, normalized, " ".join(title_words)).ratio()
             return (overlap + similarity) / 2
 
-        for sku in candidates:
-            if (product["id"], sku) in rejected:
-                continue
-            retailer_words = words[sku]
-            if lead and lead not in retailer_words:
-                continue
-            score = candidate_score(available[sku]["name"])
-            if search_names[sku] != available[sku]["name"]:
-                score = max(score, candidate_score(search_names[sku]))
-            score = round(score, 4)
-            same_pack = bool(baseline_pack) and packs[sku] == baseline_pack
-            same_price = available[sku]["price_cents"] == product["price_cents"]
-            if score >= 0.5 or (same_pack and same_price and score >= 0.3):
-                ranked.append((score, sku))
+        def rank_candidates(fallback: bool) -> None:
+            for sku in candidates:
+                if (product["id"], sku) in rejected:
+                    continue
+                lead_present = not lead or lead in words[sku]
+                if fallback and lead_present:
+                    continue
+                if not fallback and not lead_present:
+                    continue
+                score = candidate_score(available[sku]["name"])
+                if search_names[sku] != available[sku]["name"]:
+                    score = max(score, candidate_score(search_names[sku]))
+                score = round(score, 4)
+                same_pack = bool(baseline_pack) and packs[sku] == baseline_pack
+                same_price = available[sku]["price_cents"] == product["price_cents"]
+                same_numbers = numbers[sku] == baseline_numbers
+                if fallback:
+                    if (audit["retailer"] == "ab" and available[sku]["manufacturer"]
+                            and same_price and (same_pack or same_numbers) and score >= 0.65):
+                        ranked.append((score, sku, lead_present))
+                elif score >= 0.5 or (same_pack and same_price and score >= 0.3):
+                    ranked.append((score, sku, lead_present))
+
+        rank_candidates(False)
+        if not ranked and audit["retailer"] == "ab":
+            rank_candidates(True)
         ranked.sort(key=lambda pair: (
             numbers[pair[1]] != baseline_numbers and not (
                 baseline_pack and packs[pair[1]] == baseline_pack),
             -pair[0], pair[1]))
-        for score, sku in ranked[:per_product]:
+        for score, sku, lead_present in ranked[:per_product]:
             row = available[sku]
             suggestions.append({
                 "posokanei_id": product["id"], "posokanei_name": product["name"],
@@ -348,6 +374,7 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
                 "same_numeric_tokens": numbers[sku] == baseline_numbers,
                 "same_pack": bool(baseline_pack) and packs[sku] == baseline_pack,
                 "same_price": row["price_cents"] == product["price_cents"],
+                "lead_token_present": lead_present,
             })
     suggestions.sort(key=lambda row: (not (row["same_numeric_tokens"] or row["same_pack"]),
                                       -row["title_score"],

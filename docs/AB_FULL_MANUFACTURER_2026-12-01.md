@@ -32,6 +32,8 @@ The saved-snapshot `q=` search now checks AB's manufacturer as well as its title
 
 The remaining identity work is to review high-signal candidates with source-page evidence, resolve duplicate claims and brand aliases individually, and measure confirmed coverage again. A later-day full snapshot is needed to test freshness and price movement. The location, availability, promotion, and source-reuse gates in [the promotion plan](PROMOTION.md) still apply before replacing the current consumer source.
 
+A later [parent-brand and review-queue follow-up](AB_PARENT_BRAND_REVIEW_2026-12-01.md) raised the confirmed count to 1,019 and exposed more guarded, unconfirmed suggestions.
+
 Run the local audit with the separately saved files:
 
 ```bash
