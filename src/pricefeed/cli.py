@@ -53,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     audit.add_argument("--retailer", default="sklavenitis")
     audit.add_argument("--db", type=Path, default=Path(".local/prices.db"))
     audit.add_argument("--snapshot-id", type=int)
-    audit.add_argument("--links", type=Path, help="CSV of manually verified PosoKanei ID to retailer SKU links")
+    audit.add_argument("--links", type=Path, help="CSV of reviewed accept/reject decisions for PosoKanei ID to retailer SKU pairs")
     audit.add_argument("--report", type=Path, help="Write full local link and review details as JSON")
     audit.add_argument("--review-queue", type=Path, help="Write ranked, unconfirmed title suggestions as CSV")
     audit.add_argument("--require-complete", action="store_true", help="Exit with code 2 if any identities are unresolved")
@@ -126,7 +126,8 @@ def main(argv: list[str] | None = None) -> int:
                     writer = csv.DictWriter(handle, fieldnames=columns)
                     writer.writeheader()
                     writer.writerows(queue)
-            summary = {key: value for key, value in result.items() if key not in ("links", "unresolved")}
+            summary = {key: value for key, value in result.items()
+                       if key not in ("links", "unresolved", "rejected_pairs")}
             print(json.dumps(summary, ensure_ascii=False, indent=2))
             if args.require_complete and not result["baseline_identity_gate_passed"]:
                 return 2
