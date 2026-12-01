@@ -313,6 +313,8 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(_pack_signature("6x1,5lt"), _pack_signature("6x1500ml"))
         self.assertEqual(_pack_signature("0.5kg"), _pack_signature("500gr"))
         self.assertNotEqual(_pack_signature("6x1,5lt"), _pack_signature("1,5lt"))
+        self.assertEqual(_pack_signature("Cottage 22gr Πρωτεΐνη 2.5% 200gr"),
+                         _pack_signature("Cottage Protein 200g"))
 
     def test_review_queue_suggests_same_brand_pack_and_price_below_title_threshold(self):
         with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
