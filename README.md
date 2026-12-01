@@ -10,7 +10,7 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
-| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Two same-day full local runs matched; multi-day freshness and completeness remain unverified |
+| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Two same-day full local runs matched; a local manufacturer-verified review linked 513 of 3,631 priced PosoKanei AB listings; multi-day freshness and completeness remain unverified |
 | Sklavenitis | Public product sitemap, category pages, and public region previews | Explicit full local passes; no production schedule | Five eMarket hubs saved 17,157 distinct priced SKUs in separate local databases; 3,328 of 6,111 PosoKanei priced listings conservatively linked in at least one hub after a focused review, 2,783 unresolved |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
@@ -36,7 +36,7 @@ pricefeed serve --db .local/combined.db --region-db attica=.local/skl-attica.db 
   --region-db thessaloniki=.local/skl-thessaloniki.db
 ```
 
-`collect-ab` is an explicit one-shot operation. It makes five requests for the default sample: robots, sitemap index, sitemap, and two product batches. Sample mode accepts at most 200 products. `--full` requests every product ID in the current sitemap (with a 25,000-ID safety limit). Both modes batch at most 25 products, wait at least half a second between source requests, and stop on access denials or rate limits. Full mode is marked `storefront_sitemap_unverified`; a sitemap listing is not proof of every in-store product or every location's price. No scheduler is installed. A failed or incomplete collection leaves the last validated snapshot in place.
+`collect-ab` is an explicit one-shot operation. It makes five requests for the default sample: robots, sitemap index, sitemap, and two product batches. Sample mode accepts at most 200 products. `--full` requests every product ID in the current sitemap (with a 25,000-ID safety limit). Both modes batch at most 25 products, wait at least half a second between source requests, and stop on access denials or rate limits. New AB quotes also retain the retailer's `manufacturerName`; existing SQLite files gain that nullable column when next opened for writing. Full mode is marked `storefront_sitemap_unverified`; a sitemap listing is not proof of every in-store product or every location's price. No scheduler is installed. A failed or incomplete collection leaves the last validated snapshot in place.
 
 After two collections with the same selection scope, compare retained SKUs, listed-price changes, unit changes, and availability without modifying the database:
 
@@ -63,6 +63,8 @@ pricefeed audit-posokanei /path/to/posokanei-skl.json --retailer sklavenitis --r
 ```
 
 The command reports one-to-one conservative title/pack links, price agreements, and unresolved identities. Its Sklavenitis matcher also accepts an extra, vetted manufacturer prefix when the remaining title matches exactly. It normalizes a pack multiplier written as Greek `Χ` versus Latin `x` and a mixed-script `Mε` word. `--review-queue` writes ranked, **unconfirmed** title suggestions for human review, including pack-number and price agreement flags. `--require-complete` exits with code 2 while any baseline identity is unresolved. A local review CSV can be supplied with `--links`; it requires `posokanei_id,sku,source_url,note` and an optional `decision` (`accept` or `reject`). Accepted pairs need unique baseline IDs and SKUs. Rejected pairs stay out of automatic links and future review queues. Notes are retained in the local audit report. Neither a fuzzy name nor a matching price is automatically accepted as product identity.
+
+For AB's PosoKanei capture, pass `--retailer ab --baseline-retailer ab_vasilopoulos`. New AB snapshots can conservatively link a unique source manufacturer-plus-title to an identical normalized baseline title. Price agreement is reported separately. The [manufacturer cross-check](docs/AB_MANUFACTURER_CROSSCHECK_2026-12-01.md) records why a brand-blind title match is unsafe and the current locally reviewed result.
 
 For a combined review of separately saved regional snapshots, run `audit-posokanei-regions` with repeated `--region HUB=DB` and optional hub-specific `--links HUB=CSV`. It keeps each hub's observed price separate, deduplicates candidate SKUs across hubs, flags competing baseline IDs and candidates already claimed by another baseline ID in the same hub, and writes a local review queue. Explicit g/kg and ml/l pack equivalence can add suggestions when titles differ; it never confirms a link. The [regional review note](docs/SKLAVENITIS_REGIONAL_REVIEW_2026-12-01.md) gives the five-hub command and measured split.
 
@@ -109,6 +111,8 @@ Before Kalathi Timon can use this source for consumer price comparisons, the pro
 A [dated full AB versus direct PosoKanei comparison](docs/AB_COMPARISON_2026-12-01.md) records the first full local run and its limits; no raw collected catalogue is committed.
 
 The [AB repeatability check](docs/AB_REPEATABILITY_2026-12-01.md) compares two full local runs on the same day, including SKU retention, listed prices, and availability.
+
+[The AB manufacturer cross-check](docs/AB_MANUFACTURER_CROSSCHECK_2026-12-01.md) records a bounded live manufacturer check, rejected false title matches, and the conservative local PosoKanei comparison.
 
 [The PosoKanei source-access review](docs/POSOKANEI_SOURCE_ACCESS_2026-12-01.md) records the published direct-feed and crawling model, what the consumer-facing API exposed during that comparison, and the unresolved reuse terms.
 

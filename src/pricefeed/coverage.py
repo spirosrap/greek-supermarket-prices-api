@@ -136,19 +136,24 @@ def _reviewed_links(path: Path | None, baseline_ids: set[str], source: dict[str,
 
 
 def audit_capture(connection: sqlite3.Connection, capture: Path, retailer: str,
-                  snapshot_id: int | None = None, links_path: Path | None = None) -> dict:
+                  snapshot_id: int | None = None, links_path: Path | None = None,
+                  baseline_retailer: str | None = None) -> dict:
     snapshot = (snapshot_by_id(connection, retailer, snapshot_id) if snapshot_id is not None
                 else latest(connection, retailer))
     if snapshot is None:
         raise ValueError("Retailer snapshot was not found")
+    has_manufacturer = "manufacturer" in {
+        row["name"] for row in connection.execute("PRAGMA table_info(quotes)")}
+    manufacturer_field = "manufacturer" if has_manufacturer else "NULL AS manufacturer"
     source = connection.execute(
-        "SELECT sku,name,price_cents,price_unit,source_url FROM quotes WHERE snapshot_id=?",
-        (snapshot["id"],),
+        f"SELECT sku,name,price_cents,price_unit,source_url,{manufacturer_field} "
+        "FROM quotes WHERE snapshot_id=?", (snapshot["id"],),
     ).fetchall()
     if not source:
         raise ValueError("Retailer snapshot has no quotes")
-    baseline, unpriced = read_capture(capture, retailer)
-    indexes: list[dict[object, set[str]]] = [defaultdict(set) for _ in range(5)]
+    baseline_retailer = baseline_retailer or retailer
+    baseline, unpriced = read_capture(capture, baseline_retailer)
+    indexes: list[dict[object, set[str]]] = [defaultdict(set) for _ in range(6)]
     by_sku = {quote["sku"]: quote for quote in source}
     reviewed, rejections = _reviewed_links(links_path, {product["id"] for product in baseline}, by_sku)
     for quote in source:
@@ -158,6 +163,8 @@ def audit_capture(connection: sqlite3.Connection, capture: Path, retailer: str,
             prefix, separator, remainder = quote["name"].partition(" ")
             if separator and prefix.upper() in SKLAVENITIS_EXTRA_PREFIXES:
                 indexes[4][_keys(remainder)[0]].add(quote["sku"])
+        if retailer == "ab" and quote["manufacturer"]:
+            indexes[5][_keys(quote["manufacturer"] + " " + quote["name"])[0]].add(quote["sku"])
 
     proposed: dict[str, tuple[str, str]] = {}
     unresolved: list[dict] = []
@@ -170,9 +177,9 @@ def audit_capture(connection: sqlite3.Connection, capture: Path, retailer: str,
             proposed[product["id"]] = (reviewed[product["id"]][0], "reviewed_link")
             continue
         title_keys = _keys(product["name"])
-        keys = (*title_keys, title_keys[0])
+        keys = (*title_keys, title_keys[0], title_keys[0])
         methods = ("exact_title", "compact_title", "same_tokens", "canonical_tokens",
-                   "extra_manufacturer_prefix")
+                   "extra_manufacturer_prefix", "source_manufacturer_title")
         for index, key, method in zip(indexes, keys, methods):
             candidates = index.get(key, set()) - rejected_by_id[product["id"]]
             if candidates:
@@ -213,7 +220,8 @@ def audit_capture(connection: sqlite3.Connection, capture: Path, retailer: str,
     if len(accepted) + len(unresolved) != len(baseline):
         raise AssertionError("Comparison partition is incomplete")
     return {
-        "retailer": retailer, "snapshot_id": snapshot["id"],
+        "retailer": retailer, "baseline_retailer": baseline_retailer,
+        "snapshot_id": snapshot["id"],
         "snapshot_observed_at": snapshot["observed_at"],
         "baseline_source": str(capture), "baseline_priced_count": len(baseline),
         "baseline_unpriced_count": unpriced, "retailer_quote_count": len(source),

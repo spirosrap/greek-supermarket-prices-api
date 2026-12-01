@@ -22,7 +22,7 @@ SITEMAP_INDEX = "https://www.ab.gr/sitemapgr/delhaizesitemapindex.xml"
 GRAPHQL_URL = "https://www.ab.gr/api/v1/"
 QUERY = """query GetProductsDetails($productCodes:[String!]!, $lang:String!, $inStockOnly:Boolean!) {
   products(productIds:$productCodes, lang:$lang, inStockOnly:$inStockOnly) {
-    products { code name url available price { value currencyIso unit } }
+    products { code name url available manufacturerName price { value currencyIso unit } }
   }
 }"""
 NS = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
@@ -41,6 +41,7 @@ class Quote:
     observed_at: str
     available: bool = True
     context: str = "anonymous_default"
+    manufacturer: str | None = None
 
 
 @dataclass(frozen=True)
@@ -125,8 +126,12 @@ def _quote(row: dict, source_url: str, observed_at: str) -> Quote:
     unit = price.get("unit")
     if not isinstance(unit, str) or not unit.strip() or len(unit) > 40:
         raise SourceUnavailable("Retailer price unit was missing")
+    manufacturer = row.get("manufacturerName")
+    if manufacturer is not None and (not isinstance(manufacturer, str) or len(manufacturer) > 160):
+        raise SourceUnavailable("Retailer manufacturer name was invalid")
     return Quote("ab", sku, name.strip(), _price_cents(price.get("value")),
-                 "EUR", unit.strip(), source_url, observed_at, row.get("available") is not False)
+                 "EUR", unit.strip(), source_url, observed_at, row.get("available") is not False,
+                 manufacturer=manufacturer.strip() if manufacturer else None)
 
 
 def collect_ab(http: SourceHTTP, max_products: int | None = 24, batch_size: int = 12,
