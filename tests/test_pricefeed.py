@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from contextlib import redirect_stderr
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from gzip import compress
@@ -25,9 +26,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from pricefeed.ab import Candidate, Quote, collect_ab
 from pricefeed.api import make_handler
 from pricefeed.cli import main
-from pricefeed.coverage import _keys, _numbers, audit_capture, review_queue
+from pricefeed.coverage import _keys, _numbers, _pack_signature, audit_capture, review_queue
 from pricefeed.feed import import_csv
 from pricefeed.http import SourceHTTP, SourceUnavailable
+from pricefeed.regional import combine_regional_audits
 from pricefeed.sklavenitis import parse_product
 from pricefeed.sklavenitis_catalog import collect_sklavenitis, parse_listing_page
 from pricefeed.storage import compare_snapshots, latest, list_quotes, open_db, publish
@@ -305,6 +307,30 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(_numbers("Νιφάδες 400g 2x250ml"), ("2", "250", "400"))
         self.assertNotEqual(_numbers("Νιφάδες 400g"), _numbers("Νιφάδες 380g"))
 
+    def test_review_pack_signal_equates_explicit_volume_and_mass_units(self):
+        self.assertEqual(_pack_signature("6x1,5lt"), _pack_signature("6x1500ml"))
+        self.assertEqual(_pack_signature("0.5kg"), _pack_signature("500gr"))
+        self.assertNotEqual(_pack_signature("6x1,5lt"), _pack_signature("1,5lt"))
+
+    def test_review_queue_suggests_same_brand_pack_and_price_below_title_threshold(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quote = Quote("sklavenitis", "12345", "DON SIMON Ερυθρός Οίνος Sangria 1,5lt",
+                          320, "EUR", "τεμ.", "https://www.sklavenitis.gr/a/b/", NOW)
+            publish(db, Candidate("sklavenitis", "retailer_storefront", "https://www.sklavenitis.gr/",
+                                  "storefront_categories_unverified", "sklavenitis:hub:attica",
+                                  NOW, 1, 1, (quote,)))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "sklavenitis", "products": [
+                {"id": "p1", "name": "DON SIMON Σαγκρία 1500ml",
+                 "retailer_prices": [{"retailer": "sklavenitis", "price": 3.20}]},
+            ]}), encoding="utf-8")
+            audit = audit_capture(db, capture, "sklavenitis")
+            self.assertEqual(audit["linked_products"], 0)
+            queue = review_queue(db, audit)
+            self.assertEqual(len(queue), 1)
+            self.assertTrue(queue[0]["same_pack"])
+            self.assertFalse(queue[0]["same_numeric_tokens"])
+
     def test_posokanei_audit_keeps_identity_and_price_checks_separate(self):
         with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
             quotes = (Quote("sklavenitis", "12345", "ΚΟΡΠΗ Φυσικό Μεταλλικό Νερό 1,5lt",
@@ -395,6 +421,78 @@ class StorageTests(unittest.TestCase):
                                encoding="utf-8")
             reviewed = audit_capture(db, capture, "sklavenitis", links_path=reviews)
             self.assertEqual(review_queue(db, reviewed), [])
+
+    def test_regional_audit_confirms_across_hubs_and_preserves_candidate_prices(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            capture = root / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "sklavenitis", "products": [
+                {"id": "p1", "name": "BRAND Water 1lt", "retailer_prices": [
+                    {"retailer": "sklavenitis", "price": 1.00}]},
+                {"id": "p2", "name": "BRAND Tea 250g", "retailer_prices": [
+                    {"retailer": "sklavenitis", "price": 2.00}]},
+                {"id": "p3", "name": "BRAND Blue Soap 100g", "retailer_prices": [
+                    {"retailer": "sklavenitis", "price": 1.50}]},
+            ]}), encoding="utf-8")
+            for hub, primary, price in (("attica", ("1", "BRAND Water 1lt", 100), 150),
+                                        ("thessaloniki", ("2", "BRAND Tea 250g", 200), 160)):
+                quotes = tuple(Quote("sklavenitis", sku, name, cents, "EUR", "τεμ.",
+                                     f"https://www.sklavenitis.gr/a/{sku}/", NOW)
+                               for sku, name, cents in (primary, ("3", "BRAND Blue Hand Soap 100g", price)))
+                with closing(open_db(root / f"{hub}.db")) as db:
+                    publish(db, Candidate("sklavenitis", "retailer_storefront",
+                                          "https://www.sklavenitis.gr/",
+                                          "storefront_categories_unverified", f"sklavenitis:hub:{hub}",
+                                          NOW, 2, 2, quotes))
+            report = root / "regional.json"
+            queue_file = root / "review.csv"
+            with redirect_stdout(io.StringIO()):
+                code = main(["audit-posokanei-regions", str(capture),
+                             "--region", f"attica={root / 'attica.db'}",
+                             "--region", f"thessaloniki={root / 'thessaloniki.db'}",
+                             "--report", str(report), "--review-queue", str(queue_file),
+                             "--require-complete"])
+            self.assertEqual(code, 2)
+            result = json.loads(report.read_text(encoding="utf-8"))
+            self.assertEqual((result["summary"]["confirmed_baseline_count"],
+                              result["summary"]["unresolved_baseline_count"],
+                              result["summary"]["reviewable_baseline_count"]), (2, 1, 1))
+            self.assertEqual(len(result["review_queue"]), 1)
+            self.assertEqual(result["review_queue"][0]["posokanei_id"], "p3")
+            self.assertEqual({row["region"]: row["retailer_price_cents"]
+                              for row in result["review_queue"][0]["observations"]},
+                             {"attica": 150, "thessaloniki": 160})
+            self.assertIn("observations_json", queue_file.read_text(encoding="utf-8"))
+
+    def test_regional_audit_rejects_mismatched_baselines(self):
+        def audit(product_id: str) -> dict:
+            return {"retailer": "sklavenitis", "links": [], "unresolved": [
+                {"id": product_id, "name": "Item", "price_cents": 100}],
+                "baseline_priced_count": 1, "snapshot_id": 1,
+                "snapshot_observed_at": NOW, "retailer_quote_count": 1,
+                "linked_products": 0}
+
+        with self.assertRaisesRegex(ValueError, "different or incomplete priced baselines"):
+            combine_regional_audits({"attica": (audit("a"), []),
+                                     "thessaloniki": (audit("b"), [])})
+
+    def test_regional_queue_flags_duplicate_baseline_claims(self):
+        audit = {"retailer": "sklavenitis", "links": [], "unresolved": [
+            {"id": product_id, "name": "BRAND Soap 100g", "price_cents": 100}
+            for product_id in ("p1", "p2")],
+            "baseline_priced_count": 2, "snapshot_id": 1,
+            "snapshot_observed_at": NOW, "retailer_quote_count": 1,
+            "linked_products": 0}
+        queue = [{"posokanei_id": product_id, "posokanei_name": "BRAND Soap 100g",
+                  "posokanei_price_cents": 100, "sku": "123", "source_url": "https://www.sklavenitis.gr/a/b/",
+                  "title_score": 1.0, "same_numeric_tokens": True, "same_pack": True,
+                  "retailer_name": "BRAND Soap 100g", "retailer_price_cents": 100,
+                  "same_price": True} for product_id in ("p1", "p2")]
+        summary, rows = combine_regional_audits({"attica": (audit, queue)})
+        self.assertEqual(summary["duplicate_title_price_unresolved_count"], 2)
+        self.assertEqual(summary["candidates_with_competing_baseline_ids"], 2)
+        self.assertEqual(rows[0]["duplicate_baseline_ids"], ["p2"])
+        self.assertEqual(rows[0]["competing_candidate_ids"], ["p2"])
 
     def test_comparison_excludes_changed_units_from_price_movement(self):
         with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:

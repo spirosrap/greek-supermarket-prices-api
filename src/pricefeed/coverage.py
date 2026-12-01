@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import unicodedata
 
 from .storage import latest, snapshot_by_id
 from .text import words as _words
@@ -37,6 +38,21 @@ def _keys(value: str) -> tuple[str, str, tuple[str, ...], tuple[str, ...]]:
 def _numbers(value: str) -> tuple[str, ...]:
     """Include digits attached to units, such as 400 in 400g."""
     return tuple(sorted(re.findall(r"\d+", " ".join(_words(value)))))
+
+
+def _pack_signature(value: str) -> tuple[tuple[str, Decimal, int], ...]:
+    """Normalize explicit g/kg and ml/l packs for review suggestions only."""
+    normalized = unicodedata.normalize("NFD", value.casefold())
+    normalized = "".join(char for char in normalized if unicodedata.category(char) != "Mn")
+    packs = []
+    pattern = r"(?<!\w)(?:(\d+)\s*[xχ×]\s*)?(\d+(?:[.,]\d+)?)\s*(ml|lt|l|kg|gr|g)(?!\w)"
+    for multiplier, amount, unit in re.findall(pattern, normalized):
+        quantity = Decimal(amount.replace(",", "."))
+        kind = "volume_ml" if unit in ("ml", "lt", "l") else "mass_g"
+        if unit in ("lt", "l", "kg"):
+            quantity *= 1000
+        packs.append((kind, quantity, int(multiplier or 1)))
+    return tuple(sorted(packs))
 
 
 def _price_cents(value: object) -> int:
@@ -227,6 +243,7 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
     available = {row["sku"]: row for row in source if row["sku"] not in claimed}
     words = {sku: set(_words(row["name"])) for sku, row in available.items()}
     numbers = {sku: _numbers(row["name"]) for sku, row in available.items()}
+    packs = {sku: _pack_signature(row["name"]) for sku, row in available.items()}
     inverted: dict[str, set[str]] = defaultdict(set)
     for sku, tokens in words.items():
         for token in tokens:
@@ -238,6 +255,7 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
         tokens = set(baseline_words)
         lead = next((token for token in baseline_words if len(token) >= 3), None)
         baseline_numbers = _numbers(product["name"])
+        baseline_pack = _pack_signature(product["name"])
         rare = sorted((token for token in tokens if len(token) >= 4 and
                        1 <= len(inverted[token]) <= 250),
                       key=lambda token: (len(inverted[token]), token))[:3]
@@ -256,10 +274,13 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
             similarity = SequenceMatcher(None, normalized,
                                          " ".join(_words(available[sku]["name"]))).ratio()
             score = round((overlap + similarity) / 2, 4)
-            if score >= 0.5:
+            same_pack = bool(baseline_pack) and packs[sku] == baseline_pack
+            same_price = available[sku]["price_cents"] == product["price_cents"]
+            if score >= 0.5 or (same_pack and same_price and score >= 0.3):
                 ranked.append((score, sku))
         ranked.sort(key=lambda pair: (
-            numbers[pair[1]] != baseline_numbers,
+            numbers[pair[1]] != baseline_numbers and not (
+                baseline_pack and packs[pair[1]] == baseline_pack),
             -pair[0], pair[1]))
         for score, sku in ranked[:per_product]:
             row = available[sku]
@@ -269,8 +290,10 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
                 "retailer_name": row["name"], "retailer_price_cents": row["price_cents"],
                 "source_url": row["source_url"], "title_score": score,
                 "same_numeric_tokens": numbers[sku] == baseline_numbers,
+                "same_pack": bool(baseline_pack) and packs[sku] == baseline_pack,
                 "same_price": row["price_cents"] == product["price_cents"],
             })
-    suggestions.sort(key=lambda row: (not row["same_numeric_tokens"], -row["title_score"],
+    suggestions.sort(key=lambda row: (not (row["same_numeric_tokens"] or row["same_pack"]),
+                                      -row["title_score"],
                                       not row["same_price"], row["posokanei_id"], row["sku"]))
     return suggestions

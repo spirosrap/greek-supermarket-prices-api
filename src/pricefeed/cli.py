@@ -15,9 +15,20 @@ from .api import serve, snapshot_info
 from .coverage import audit_capture, review_queue
 from .feed import import_csv
 from .http import SourceHTTP, SourceUnavailable
+from .regional import combine_regional_audits
 from .sklavenitis import probe_product
 from .sklavenitis_catalog import HUBS, collect_sklavenitis
 from .storage import compare_snapshots, latest, latest_all, open_db, open_read_db, publish
+
+
+def _named_paths(values: list[str], allowed: set[str]) -> dict[str, Path]:
+    paths: dict[str, Path] = {}
+    for value in values:
+        name, separator, path = value.partition("=")
+        if not separator or name not in allowed or not path or name in paths:
+            raise ValueError("Regional paths need a unique public hub name and NAME=PATH")
+        paths[name] = Path(path)
+    return paths
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -59,6 +70,16 @@ def main(argv: list[str] | None = None) -> int:
     audit.add_argument("--report", type=Path, help="Write full local link and review details as JSON")
     audit.add_argument("--review-queue", type=Path, help="Write ranked, unconfirmed title suggestions as CSV")
     audit.add_argument("--require-complete", action="store_true", help="Exit with code 2 if any identities are unresolved")
+    regional = sub.add_parser("audit-posokanei-regions",
+                              help="Combine independent Sklavenitis hub audits into one local review queue")
+    regional.add_argument("capture", type=Path)
+    regional.add_argument("--region", action="append", required=True, metavar="HUB=DB",
+                          help="Saved hub snapshot database; repeat for each hub")
+    regional.add_argument("--links", action="append", default=[], metavar="HUB=CSV",
+                          help="Hub-specific reviewed accept/reject decisions")
+    regional.add_argument("--report", type=Path, help="Write local summary and review queue as JSON")
+    regional.add_argument("--review-queue", type=Path, help="Write unconfirmed cross-region suggestions as CSV")
+    regional.add_argument("--require-complete", action="store_true")
     probe = sub.add_parser("probe-sklavenitis", help="Inspect one public product page without saving it")
     probe.add_argument("url")
     server = sub.add_parser("serve", help="Serve saved snapshots; never contacts a retailer")
@@ -136,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
                 with args.review_queue.open("w", encoding="utf-8", newline="") as handle:
                     columns = ("posokanei_id", "posokanei_name", "posokanei_price_cents", "sku",
                                "retailer_name", "retailer_price_cents", "source_url",
-                               "title_score", "same_numeric_tokens", "same_price")
+                               "title_score", "same_numeric_tokens", "same_pack", "same_price")
                     writer = csv.DictWriter(handle, fieldnames=columns)
                     writer.writeheader()
                     writer.writerows(queue)
@@ -144,6 +165,46 @@ def main(argv: list[str] | None = None) -> int:
                        if key not in ("links", "unresolved", "rejected_pairs")}
             print(json.dumps(summary, ensure_ascii=False, indent=2))
             if args.require_complete and not result["baseline_identity_gate_passed"]:
+                return 2
+        elif args.command == "audit-posokanei-regions":
+            databases = _named_paths(args.region, set(HUBS))
+            links = _named_paths(args.links, set(databases))
+            if len({path.resolve() for path in databases.values()}) != len(databases):
+                raise ValueError("Each region requires a separate snapshot database")
+            regions = {}
+            for name, path in sorted(databases.items()):
+                with closing(open_read_db(path)) as connection:
+                    snapshot = latest(connection, "sklavenitis")
+                    expected = {f"sklavenitis:hub:{name}"}
+                    if name == "attica":
+                        expected.add("sklavenitis:all-top-categories")
+                    if snapshot is None or snapshot["selection_key"] not in expected:
+                        raise ValueError(f"{name} database has no matching Sklavenitis hub snapshot")
+                    result = audit_capture(connection, args.capture, "sklavenitis",
+                                           links_path=links.get(name))
+                    regions[name] = result, review_queue(connection, result)
+            summary, queue = combine_regional_audits(regions)
+            if args.report:
+                args.report.parent.mkdir(parents=True, exist_ok=True)
+                args.report.write_text(json.dumps({"summary": summary, "review_queue": queue},
+                                                  ensure_ascii=False, indent=2), encoding="utf-8")
+            if args.review_queue:
+                args.review_queue.parent.mkdir(parents=True, exist_ok=True)
+                with args.review_queue.open("w", encoding="utf-8", newline="") as handle:
+                    columns = ("posokanei_id", "posokanei_name", "posokanei_price_cents", "sku",
+                               "source_url", "title_score", "same_numeric_tokens",
+                               "same_pack", "claimed_by_other_baseline_id",
+                               "duplicate_baseline_ids", "competing_candidate_ids",
+                               "regions", "observations_json")
+                    writer = csv.DictWriter(handle, fieldnames=columns)
+                    writer.writeheader()
+                    for row in queue:
+                        writer.writerow({**{key: (";".join(row[key]) if isinstance(row[key], list)
+                                                  else row[key]) for key in columns[:-2]},
+                                         "regions": ";".join(item["region"] for item in row["observations"]),
+                                         "observations_json": json.dumps(row["observations"], ensure_ascii=False)})
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+            if args.require_complete and summary["unresolved_baseline_count"]:
                 return 2
         elif args.command == "probe-sklavenitis":
             result = probe_product(SourceHTTP(allowed_origin="www.sklavenitis.gr"), args.url)

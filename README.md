@@ -11,7 +11,7 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
 | AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Two same-day full local runs matched; multi-day freshness and completeness remain unverified |
-| Sklavenitis | Public product sitemap, category pages, and public region previews | Explicit full local passes; no production schedule | Five eMarket hubs saved 17,157 distinct priced SKUs in separate local databases; 3,321 of 6,111 PosoKanei priced listings conservatively linked in at least one hub, 2,790 unresolved |
+| Sklavenitis | Public product sitemap, category pages, and public region previews | Explicit full local passes; no production schedule | Five eMarket hubs saved 17,157 distinct priced SKUs in separate local databases; 3,328 of 6,111 PosoKanei priced listings conservatively linked in at least one hub after a focused review, 2,783 unresolved |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
 AB's own [robots file](https://www.ab.gr/robots.txt) currently permits the sitemap and storefront request used here. The [AB Eshop terms](https://www.ab.gr/termsConditions-shop) describe product and price presentation and AB's rights in its site content. This project stores price facts, product names, source links, and observation times; it does not copy retailer images or descriptions. The collector identifies itself, has a minimum request interval, stops on 403/429, and does not use accounts, rotating proxies, or browser fingerprint spoofing. Source access and reuse conditions need review before expanding collection or publishing a full data feed.
@@ -61,6 +61,8 @@ pricefeed audit-posokanei /path/to/posokanei-skl.json --retailer sklavenitis --r
 ```
 
 The command reports one-to-one conservative title/pack links, price agreements, and unresolved identities. Its Sklavenitis matcher also accepts an extra, vetted manufacturer prefix when the remaining title matches exactly. It normalizes a pack multiplier written as Greek `Χ` versus Latin `x` and a mixed-script `Mε` word. `--review-queue` writes ranked, **unconfirmed** title suggestions for human review, including pack-number and price agreement flags. `--require-complete` exits with code 2 while any baseline identity is unresolved. A local review CSV can be supplied with `--links`; it requires `posokanei_id,sku,source_url,note` and an optional `decision` (`accept` or `reject`). Accepted pairs need unique baseline IDs and SKUs. Rejected pairs stay out of automatic links and future review queues. Notes are retained in the local audit report. Neither a fuzzy name nor a matching price is automatically accepted as product identity.
+
+For a combined review of separately saved regional snapshots, run `audit-posokanei-regions` with repeated `--region HUB=DB` and optional hub-specific `--links HUB=CSV`. It keeps each hub's observed price separate, deduplicates candidate SKUs across hubs, flags competing baseline IDs, and writes a local review queue. Explicit g/kg and ml/l pack equivalence can add suggestions when titles differ; it never confirms a link. The [regional review note](docs/SKLAVENITIS_REGIONAL_REVIEW_2026-12-01.md) gives the five-hub command and measured split.
 
 For a retailer-supplied feed, use UTF-8 CSV with `sku,name,price_eur,price_unit,observed_at,source_url` columns. `currency` (EUR) and `available` (`true` or `false`) are optional. Each observation needs a timezone-aware timestamp and a public HTTPS source URL:
 
@@ -115,6 +117,8 @@ The [AB repeatability check](docs/AB_REPEATABILITY_2026-12-01.md) compares two f
 [The identifier and search follow-up](docs/IDENTIFIER_AND_SEARCH_2026-12-01.md) records the bounded product-page inspection and the new local title-search endpoint.
 
 [The Sklavenitis regional coverage check](docs/SKLAVENITIS_REGIONAL_COVERAGE_2026-12-01.md) records the public hub-selection path, distinct regional catalogues, and the per-hub PosoKanei identity audit.
+
+[The Sklavenitis regional review](docs/SKLAVENITIS_REGIONAL_REVIEW_2026-12-01.md) combines the five independent audits into one local review queue, records seven verified links, and distinguishes title ambiguity from a lack of suggestions.
 
 Run the offline test suite with:
 
