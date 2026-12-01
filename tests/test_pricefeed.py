@@ -30,6 +30,7 @@ from pricefeed.cli import main
 from pricefeed.coverage import _keys, _numbers, _pack_signature, audit_capture, review_queue
 from pricefeed.feed import import_csv
 from pricefeed.group_review import group_review_queue, read_group_rejections
+from pricefeed.group_pages import _gtins, check_group_pages, read_group_queue, sample_group_queue
 from pricefeed.groups import load_product_groups
 from pricefeed.http import SourceHTTP, SourceUnavailable
 from pricefeed.regional import combine_regional_audits
@@ -286,6 +287,87 @@ class AdapterTests(unittest.TestCase):
 
 
 class StorageTests(unittest.TestCase):
+    def test_group_page_review_samples_pack_strata_and_rejects_bad_urls(self):
+        rows = []
+        for index, (ab_name, skl_name, pack) in enumerate((
+            ("Pasta 500g", "Brand A Pasta 500g", "mass_g:500:1"),
+            ("Pasta 2x500g", "Brand B Pasta 2x500g", "mass_g:500:2"),
+            ("Juice 1l", "Brand C Juice 1l", "volume_ml:1000:1"),
+            ("Juice 4x250ml", "Brand D Juice 4x250ml", "volume_ml:250:4"),
+        ), start=1):
+            rows.append({"ab_source_product_id": f"pf1:ab:_:{index}",
+                         "skl_source_product_id": f"pf1:sklavenitis:attica:{index + 10}",
+                         "ab_sku": str(index), "skl_sku": str(index + 10),
+                         "ab_manufacturer": f"Brand {chr(64 + index)}",
+                         "ab_name": ab_name, "skl_name": skl_name,
+                         "pack_signature": pack, "ab_price_cents": "100",
+                         "skl_price_cents": "120",
+                         "ab_source_url": f"https://www.ab.gr/p/{index}",
+                         "skl_source_url": f"https://www.sklavenitis.gr/p/{index + 10}/"})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "queue.csv"
+            with path.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.DictWriter(handle, fieldnames=rows[0])
+                writer.writeheader()
+                writer.writerows(rows)
+            loaded = read_group_queue(path)
+            self.assertEqual(len(sample_group_queue(loaded, 4, 17)), 4)
+            self.assertEqual({row["pack_signature"] for row in sample_group_queue(loaded, 4, 17)},
+                             {row["pack_signature"] for row in rows})
+            rows[0]["ab_source_url"] = "https://example.com/p/1"
+            with path.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.DictWriter(handle, fieldnames=rows[0])
+                writer.writeheader()
+                writer.writerows(rows)
+            with self.assertRaisesRegex(ValueError, "invalid or duplicate"):
+                read_group_queue(path)
+            rows[0]["ab_source_url"] = "https://www.ab.gr/p/1"
+            rows[1]["ab_source_product_id"] = rows[0]["ab_source_product_id"]
+            with path.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.DictWriter(handle, fieldnames=rows[0])
+                writer.writeheader()
+                writer.writerows(rows)
+            with self.assertRaisesRegex(ValueError, "invalid or duplicate"):
+                read_group_queue(path)
+
+    def test_group_page_review_only_reports_checksum_valid_declared_identifiers(self):
+        self.assertEqual(_gtins('{"gtin13":"4006381333931","ean":"4006381333932"}'
+                                '{"barcode":"not a product identifier"}'), ["4006381333931"])
+
+    def test_group_page_checker_keeps_page_agreement_unreviewed(self):
+        row = {"ab_source_product_id": "pf1:ab:_:12345",
+               "skl_source_product_id": "pf1:sklavenitis:attica:54321",
+               "ab_sku": "12345", "skl_sku": "54321", "ab_manufacturer": "Brand",
+               "ab_name": "Pasta 500g", "skl_name": "Brand Pasta 500g",
+               "pack_signature": "mass_g:500:1", "ab_price_cents": "100",
+               "skl_price_cents": "120", "ab_source_url": "https://www.ab.gr/p/12345",
+               "skl_source_url": "https://www.sklavenitis.gr/p/54321/"}
+        product = {"sku": "54321", "unitDisplay": "τεμ.", "notBuyable": False,
+                   "stock": {"available": 1}}
+        event = {"event": "view_item", "ecommerce": {"currency": "EUR", "items": [
+            {"item_id": "54321", "item_name": "Brand Pasta 500g", "price": 1.2}]}}
+        skl_html = (f'<div data-plugin-product="{escape(json.dumps(product))}"></div>'
+                    f'<script>window.dataLayer.push({json.dumps(event)});</script>').encode()
+
+        class FakeHTTP:
+            def __init__(self, *, allowed_origin, **kwargs):
+                self.origin = allowed_origin
+
+            def get(self, url, limit=0):
+                if url.endswith("/robots.txt"):
+                    return b"User-agent: *\nAllow: /\n"
+                if self.origin == "www.ab.gr":
+                    return (b'<title>Pasta 500g</title>'
+                            b'{"code":"12345","manufacturerName":"Brand"}')
+                return skl_html
+
+        with patch("pricefeed.group_pages.SourceHTTP", FakeHTTP):
+            report = check_group_pages([row])
+        self.assertEqual(report["fields_agree_count"], 1)
+        self.assertEqual(report["accepted_count"], 0)
+        self.assertEqual(report["items"][0]["decision"], "unreviewed")
+        self.assertEqual(report["items"][0]["state"], "fields_agree")
+
     def test_group_review_queue_excludes_accepted_rejected_and_ambiguous_pairs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

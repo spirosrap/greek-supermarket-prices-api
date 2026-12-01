@@ -102,7 +102,7 @@ pricefeed serve --db .local/ab-full.db --require-snapshot ab=ab:sitemap-all \
 curl -fsS 'http://127.0.0.1:8765/v1/identity-links?retailer=ab&limit=10'
 ```
 
-For **PosoKanei-independent cross-retailer comparison**, `serve --product-groups examples/attica-reviewed-product-groups.json` accepts only explicitly reviewed groups of this API's `source_product_id` values. Each group has a stable `pg1_` ID, an evidence note, and at least two members from different retailers. Each member records the exact saved name, optional manufacturer, and source URL at review time. Group reads recheck those identity fields against the latest saved quotes while allowing price changes. A missing or changed member returns HTTP 503 for that group, and `/readyz` reports a `product_groups` check with `needs_review` state; raw quotes remain available. Groups are never inferred from similar names or prices. Group prices retain each retailer's own unit and context; consumers must compare compatible packs and units. The [14-group Attica pilot](docs/INDEPENDENT_PRODUCT_GROUPS_2026-12-01.md) records its limited evidence; it does not establish a shared GTIN or catalog-wide match rate.
+For **PosoKanei-independent cross-retailer comparison**, `serve --product-groups examples/attica-reviewed-product-groups.json` accepts only explicitly reviewed groups of this API's `source_product_id` values. Each group has a stable `pg1_` ID, an evidence note, and at least two members from different retailers. Each member records the exact saved name, optional manufacturer, and source URL at review time. Group reads recheck those identity fields against the latest saved quotes while allowing price changes. A missing or changed member returns HTTP 503 for that group, and `/readyz` reports a `product_groups` check with `needs_review` state; raw quotes remain available. Groups are never inferred from similar names or prices. Group prices retain each retailer's own unit and context; consumers must compare compatible packs and units. The [14-group committed Attica pilot](docs/INDEPENDENT_PRODUCT_GROUPS_2026-12-01.md) records its limited evidence; it does not establish a shared GTIN or catalog-wide match rate. A further 24-pair review remains a local artifact pending source-reuse review.
 
 ```json
 {"groups":[{"group_id":"pg1_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -132,6 +132,16 @@ pricefeed review-groups --ab-db .local/ab-full.db \
 ```
 
 `--groups` and `--rejections` are optional. A rejection CSV has columns `ab_source_product_id,skl_source_product_id,note`; its note records why a person rejected that pair. The queue includes only one-to-one normalized manufacturer/title matches with an equal explicit mass or volume pack, and excludes accepted or rejected pairs. These checks select work for review; they never create a product group. Each row has both retailer URLs, names, SKUs, prices, and source product IDs. Review the current product pages and pack/variant evidence before adding a group to the local JSON file. The command reads the databases without updating them or contacting a retailer.
+
+Inspect a bounded sample of current public pages and save evidence without accepting any pairs:
+
+```bash
+pricefeed check-group-pages --queue .local/group-review-queue.csv \
+  --sample-size 24 --seed 20261201 \
+  --output .local/group-page-evidence.json
+```
+
+The command selects across single and multipack mass/volume products, prefers distinct brands, checks robots rules, and uses the same polite source client as the collectors. It reads at most 50 pairs per invocation and stops on HTTP 403/429. A `fields_agree` result verifies only current page fields against saved names, pack, and retailer SKUs; `decision` stays `unreviewed`. Check product variants and package evidence before adding a group. Explicit GTIN field values, when present and checksum-valid, are reported as review leads rather than automatic identity links. The [sample review](docs/ATTICA_STRATIFIED_GROUP_REVIEW_2026-12-01.md) records the first run and its limits.
 
 | Endpoint | Purpose |
 | --- | --- |

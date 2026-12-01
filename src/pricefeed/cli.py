@@ -16,6 +16,7 @@ from .api import serve, snapshot_info
 from .coverage import audit_capture, review_queue
 from .feed import import_csv
 from .group_review import QUEUE_COLUMNS, group_review_queue, read_group_rejections
+from .group_pages import check_group_pages, read_group_queue, sample_group_queue
 from .groups import load_product_groups
 from .http import SourceHTTP, SourceUnavailable
 from .regional import combine_regional_audits
@@ -95,6 +96,14 @@ def main(argv: list[str] | None = None) -> int:
                               help="Reviewed rejected source-ID pairs to exclude")
     group_review.add_argument("--output", type=Path, required=True,
                               help="Write unconfirmed candidate pairs as CSV")
+    page_review = sub.add_parser("check-group-pages",
+                                 help="Inspect a bounded sample of unconfirmed retailer product pages")
+    page_review.add_argument("--queue", type=Path, required=True)
+    page_review.add_argument("--sample-size", type=int, default=24)
+    page_review.add_argument("--seed", type=int, default=0)
+    page_review.add_argument("--interval", type=float, default=1.0)
+    page_review.add_argument("--output", type=Path, required=True,
+                             help="Write page evidence as JSON; no groups are accepted")
     probe = sub.add_parser("probe-sklavenitis", help="Inspect one public product page without saving it")
     probe.add_argument("url")
     server = sub.add_parser("serve", help="Serve saved snapshots; never contacts a retailer")
@@ -257,6 +266,19 @@ def main(argv: list[str] | None = None) -> int:
                 writer.writeheader()
                 writer.writerows(rows)
             print(json.dumps(summary, ensure_ascii=False, indent=2))
+        elif args.command == "check-group-pages":
+            if args.queue.resolve() == args.output.resolve():
+                raise ValueError("Group page evidence output must differ from the input queue")
+            rows = read_group_queue(args.queue)
+            selected = sample_group_queue(rows, args.sample_size, args.seed)
+            report = check_group_pages(selected, interval=args.interval)
+            report.update({"queue_count": len(rows), "sample_size": len(selected),
+                           "sample_seed": args.seed})
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+                                   encoding="utf-8")
+            print(json.dumps({key: value for key, value in report.items() if key != "items"},
+                             ensure_ascii=False, indent=2))
         else:
             region_dbs = _named_paths(args.region_db, set(HUBS))
             required_snapshots = {}

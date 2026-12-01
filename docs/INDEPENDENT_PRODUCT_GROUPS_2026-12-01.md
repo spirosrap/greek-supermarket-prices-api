@@ -17,7 +17,7 @@ The initial two-group API smoke test used `--product-groups` without a PosoKanei
 
 ## Retailer-only review queue
 
-The `review-groups` CLI compares the latest saved full AB snapshot (15,301 quotes) with the latest saved Sklavenitis Attica snapshot (7,681 quotes). It requires a unique normalized AB manufacturer-plus-name match to a unique normalized Sklavenitis name, plus the same explicit mass or volume pack. This produced **228 candidate pairs** from these snapshots. The initial two groups left **226 unconfirmed pairs**. After the live-page review below, 14 accepted groups are excluded, leaving **214 unconfirmed pairs** in the regenerated local CSV queue. No PosoKanei data or price similarity enters this candidate selection.
+The `review-groups` CLI compares the latest saved full AB snapshot (15,301 quotes) with the latest saved Sklavenitis Attica snapshot (7,681 quotes). It requires a unique normalized AB manufacturer-plus-name match to a unique normalized Sklavenitis name, plus the same explicit mass or volume pack. This produced **228 candidate pairs** from these snapshots. The initial two groups left **226 unconfirmed pairs**. The first live-page batch brought the committed seed to 14 and left 214. A [stratified second batch](ATTICA_STRATIFIED_GROUP_REVIEW_2026-12-01.md) added 24 decisions to a **local 38-group extension**, leaving **190 unconfirmed pairs** in the local queue. The committed seed remains 14 groups. No PosoKanei data or price similarity enters this candidate selection.
 
 The CSV contains the source IDs, SKUs, names, pack signature, prices, and source URLs needed to check each pair. A reviewer can record a false match in a separate rejection CSV with `ab_source_product_id,skl_source_product_id,note` and rerun the command. An accepted pair must be entered into the explicit group JSON with its own evidence note and exact member metadata. The CLI never accepts a candidate itself. These counts describe the particular saved snapshots, not catalog coverage or match precision; unrecognized equivalent titles and products without explicit packs are outside this narrow queue.
 
@@ -42,7 +42,7 @@ On 2026-12-01, both current public product pages were checked for each of the fi
 | ΓΙΩΤΗΣ κρέμα καραμελέ 4x100g | 7079172 | 2136182 |
 | ΟΛΥΜΠΟΣ φυσικός χυμός μήλο πορτοκάλι καρότο 1lt | 7082674 | 5317466 |
 
-Each group record holds the source IDs, retailer URLs, and limits of this review. A matching title and pack across current retailer pages is strong candidate evidence but still cannot establish a shared GTIN or prove that formulations and packaging revisions are identical. These 12 were deliberately selected as a small first batch; the result is not a precision estimate for all 214 pending pairs.
+Each group record holds the source IDs, retailer URLs, and limits of this review. A matching title and pack across current retailer pages is strong candidate evidence but still cannot establish a shared GTIN or prove that formulations and packaging revisions are identical. These 12 were deliberately selected as a small first batch; the result is not a precision estimate for the remaining pairs.
 
 ## Next matching work
 
