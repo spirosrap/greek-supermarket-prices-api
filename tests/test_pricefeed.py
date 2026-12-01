@@ -28,6 +28,7 @@ from pricefeed.api import make_handler, parse_source_product_id, serve, source_q
 from pricefeed.cli import main
 from pricefeed.coverage import _keys, _numbers, _pack_signature, audit_capture, review_queue
 from pricefeed.feed import import_csv
+from pricefeed.groups import load_product_groups
 from pricefeed.http import SourceHTTP, SourceUnavailable
 from pricefeed.regional import combine_regional_audits
 from pricefeed.sklavenitis import parse_product
@@ -882,6 +883,89 @@ class StorageTests(unittest.TestCase):
 
 
 class ApiTests(unittest.TestCase):
+    def test_reviewed_product_group_survives_price_change_but_stops_on_identity_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main_db, region_db, groups_path = (root / "ab.db", root / "patras.db",
+                                                root / "groups.json")
+            with closing(open_db(main_db)) as db:
+                publish(db, candidate(3))
+            regional_quote = Quote("sklavenitis", "12345", "Example 100g", 145, "EUR", "τεμ.",
+                                   "https://www.sklavenitis.gr/a/b/", NOW)
+            regional_candidate = Candidate("sklavenitis", "retailer_storefront",
+                                           "https://www.sklavenitis.gr/",
+                                           "storefront_categories_unverified", "sklavenitis:hub:patras",
+                                           NOW, 1, 1, (regional_quote,))
+            with closing(open_db(region_db)) as db:
+                publish(db, regional_candidate)
+            group_id = "pg1_" + "a" * 32
+            groups_path.write_text(json.dumps({"groups": [{
+                "group_id": group_id,
+                "evidence_note": "Synthetic reviewed fixture for group serving behavior",
+                "members": [
+                    {"source_product_id": "pf1:ab:_:10000", "name": "Item 0",
+                     "manufacturer": None,
+                     "source_url": "https://www.ab.gr/el/eshop/example/p/10000"},
+                    {"source_product_id": "pf1:sklavenitis:patras:12345",
+                     "name": "Example 100g", "manufacturer": None,
+                     "source_url": "https://www.sklavenitis.gr/a/b/"},
+                ],
+            }]}), encoding="utf-8")
+            same_retailer = json.loads(groups_path.read_text(encoding="utf-8"))
+            same_retailer["groups"][0]["members"][1]["source_product_id"] = "pf1:ab:_:10001"
+            invalid_path = root / "invalid-groups.json"
+            invalid_path.write_text(json.dumps(same_retailer), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "different retailers"):
+                load_product_groups(invalid_path)
+            server = ThreadingHTTPServer(
+                ("127.0.0.1", 0), make_handler(main_db, {"patras": region_db},
+                                                 required_snapshots={"ab": "sample:3"},
+                                                 product_groups_path=groups_path))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+                with urlopen(base + f"/v1/product-groups?id={group_id}") as response:
+                    group = json.load(response)
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertEqual(group["group_id"], group_id)
+                self.assertEqual([x["quote"]["price_cents"] for x in group["members"]],
+                                 [100, 145])
+                with urlopen(base + "/readyz") as response:
+                    ready = json.load(response)
+                self.assertEqual(ready["checks"][-1]["state"], "ready")
+                with urlopen(base + "/v1/product-groups?source_product_id=" +
+                             quote("pf1:sklavenitis:patras:12345", safe="")) as response:
+                    self.assertEqual(json.load(response)["group_id"], group_id)
+                with closing(open_db(main_db)) as db:
+                    next_ab = candidate(3)
+                    publish(db, replace(next_ab, quotes=(replace(next_ab.quotes[0], price_cents=125),
+                                                      *next_ab.quotes[1:])))
+                with urlopen(base + f"/v1/product-groups?id={group_id}") as response:
+                    changed_price = json.load(response)
+                self.assertEqual(changed_price["members"][0]["quote"]["price_cents"], 125)
+                with closing(open_db(region_db)) as db:
+                    publish(db, replace(regional_candidate,
+                                        quotes=(replace(regional_quote,
+                                                        name="Different product 100g"),)))
+                with self.assertRaises(HTTPError) as outdated:
+                    urlopen(base + f"/v1/product-groups?id={group_id}")
+                self.assertEqual(outdated.exception.code, 503)
+                outdated.exception.close()
+                with self.assertRaises(HTTPError) as readiness:
+                    urlopen(base + "/readyz")
+                self.assertEqual(readiness.exception.code, 503)
+                with readiness.exception:
+                    checks = json.load(readiness.exception)["checks"]
+                self.assertEqual(checks[-1]["state"], "needs_review")
+                self.assertEqual(checks[-1]["needs_review_count"], 1)
+                with urlopen(base + "/v1/quotes?retailer=sklavenitis&region=patras") as response:
+                    self.assertEqual(response.status, 200)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
     def test_source_product_id_is_independent_of_price_and_posokanei(self):
         quote_row = {"retailer": "partner", "sku": "A/B:C", "price_cents": 100}
         original = source_quote(quote_row)

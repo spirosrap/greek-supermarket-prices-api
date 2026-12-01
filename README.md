@@ -102,6 +102,25 @@ pricefeed serve --db .local/ab-full.db --require-snapshot ab=ab:sitemap-all \
 curl -fsS 'http://127.0.0.1:8765/v1/identity-links?retailer=ab&limit=10'
 ```
 
+For **PosoKanei-independent cross-retailer comparison**, `serve --product-groups .local/product-groups.json` accepts only explicitly reviewed groups of this API's `source_product_id` values. Each group has a stable `pg1_` ID, an evidence note, and at least two members from different retailers. Each member records the exact saved name, optional manufacturer, and source URL at review time. Group reads recheck those identity fields against the latest saved quotes while allowing price changes. A missing or changed member returns HTTP 503 for that group, and `/readyz` reports a `product_groups` check with `needs_review` state; raw quotes remain available. Groups are never inferred from similar names or prices. Group prices retain each retailer's own unit and context; consumers must compare compatible packs and units. The [first local two-group trial](docs/INDEPENDENT_PRODUCT_GROUPS_2026-12-01.md) records its limited evidence.
+
+```json
+{"groups":[{"group_id":"pg1_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "evidence_note":"Describe the manually checked identity evidence and its limits",
+  "members":[
+    {"source_product_id":"pf1:ab:_:7083768","name":"Σπαγγέτι Νο12 500g",
+     "manufacturer":"DE CECCO","source_url":"https://www.ab.gr/el/eshop/Vasika-typopoiimena-trofima/Zymarika/Makaronia/Spaggeti-No12-500g/p/7083768"},
+    {"source_product_id":"pf1:sklavenitis:attica:5130331","name":"DE CECCO Σπαγγέτι Νο12 500g",
+     "manufacturer":null,"source_url":"https://www.sklavenitis.gr/trofima-pantopoleioy/zymarika/makaronia/de-cecco-spaghetti-makaronia-spaggeti-n12-500gr-221018/"}
+  ]}]}
+```
+
+```bash
+pricefeed serve --db .local/ab-full.db --require-snapshot ab=ab:sitemap-all \
+  --region-db attica=.local/skl-attica.db \
+  --product-groups .local/product-groups.json
+```
+
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /healthz` | Process health |
@@ -117,6 +136,8 @@ curl -fsS 'http://127.0.0.1:8765/v1/identity-links?retailer=ab&limit=10'
 | `GET /v1/identity-links?retailer=ab&limit=50&cursor=` | Audit-confirmed PosoKanei IDs and latest saved retailer quotes, paginated by ID |
 | `GET /v1/identity-links/ab/<posokanei_id>` | One confirmed ID-to-quote link; unconfirmed IDs return 404 |
 | `GET /v1/identity-links?retailer=sklavenitis&region=patras` | Confirmed links for one audited hub |
+| `GET /v1/product-groups?id=pg1_<hex>` | Current retailer quotes in one explicitly reviewed group |
+| `GET /v1/product-groups?source_product_id=<encoded ID>` | Find the reviewed group containing one source product |
 Add `snapshot_id=<id>` to either quotes endpoint to read a past snapshot. The ID must belong to the requested retailer. History pagination returns `next_before_id`; `null` ends the list. Historical quotes retain their original observation time and can be stale.
 
 Identity-link responses include the audit method and a `reviewed` flag, plus the retailer quote from the pinned snapshot. Algorithmic conservative links remain distinguishable from manually reviewed links. `identity_coverage` reports linked and unresolved priced PosoKanei IDs; it does not imply that unresolved products are absent from the retailer. Identity links are intentionally current-snapshot only and are not an automatic merge of AB and Sklavenitis products.

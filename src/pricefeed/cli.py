@@ -97,6 +97,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Serve confirmed PosoKanei links from a local audit of a main-db snapshot")
     server.add_argument("--region-identity-audit", action="append", default=[], metavar="HUB=JSON",
                         help="Serve confirmed links from a local audit of a configured Sklavenitis hub")
+    server.add_argument("--product-groups", type=Path, metavar="JSON",
+                        help="Serve manually reviewed cross-retailer groups from a local JSON file")
     server.add_argument("--cors-origin", help="Allow browser reads from this exact origin")
     args = parser.parse_args(argv)
     try:
@@ -253,7 +255,8 @@ def main(argv: list[str] | None = None) -> int:
                         or origin.username or origin.password):
                     raise ValueError("CORS origin must be one exact HTTP(S) origin")
             serve(args.db, args.host, args.port, region_dbs, args.cors_origin,
-                  required_snapshots, identity_audits, region_identity_audits)
+                  required_snapshots, identity_audits, region_identity_audits,
+                  args.product_groups)
     except (OSError, SourceUnavailable, ValueError, sqlite3.Error) as exc:
         print(f"pricefeed: {exc}", file=sys.stderr)
         return 1
