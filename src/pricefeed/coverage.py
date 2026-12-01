@@ -46,7 +46,11 @@ def _pack_signature(value: str) -> tuple[tuple[str, Decimal, int], ...]:
     normalized = "".join(char for char in normalized if unicodedata.category(char) != "Mn")
     packs = []
     pattern = r"(?<!\w)(?:(\d+)\s*[xχ×]\s*)?(\d+(?:[.,]\d+)?)\s*(ml|lt|l|kg|gr|g)(?!\w)"
-    for multiplier, amount, unit in re.findall(pattern, normalized):
+    for match in re.finditer(pattern, normalized):
+        if re.match(r"\s*(?:protein\b|πρωτειν\w*)", normalized[match.end():]):
+            # A nutrient claim such as "22g protein" is not the package size.
+            continue
+        multiplier, amount, unit = match.groups()
         quantity = Decimal(amount.replace(",", "."))
         kind = "volume_ml" if unit in ("ml", "lt", "l") else "mass_g"
         if unit in ("lt", "l", "kg"):
