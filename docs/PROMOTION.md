@@ -2,7 +2,7 @@
 
 The new source runs beside Kalathi Timon. It must not replace the existing PosoKanei refresh merely because a pilot endpoint answers HTTP 200.
 
-The replacement catalogue is built from retailer observations and its own source product IDs. PosoKanei's selected catalogue is a useful shadow comparison, not the authority for what products this API may contain or a requirement for ongoing operation. Its ID bridge is optional and should be removed from the consumer path after migration to independent IDs. An optional reviewed-group API can join independently sourced quotes, but its first two local saved-metadata examples do not satisfy the representative matching gate.
+The replacement catalogue is built from retailer observations and its own source product IDs. PosoKanei's selected catalogue is a useful shadow comparison, not the authority for what products this API may contain or a requirement for ongoing operation. Its ID bridge is optional and should be removed from the consumer path after migration to independent IDs. An optional reviewed-group API can join independently sourced quotes, but the 14 committed groups and 24 further local page-field decisions do not satisfy the representative matching gate: no shared GTIN or independent package/formulation check has established their cross-retailer identity precision.
 
 ## Next source work
 
