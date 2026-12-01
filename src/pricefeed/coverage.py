@@ -1,0 +1,250 @@
+"""Read-only product-identity audit against a local PosoKanei comparison capture."""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+import csv
+from decimal import Decimal, InvalidOperation
+from difflib import SequenceMatcher
+import json
+from pathlib import Path
+import re
+import sqlite3
+import unicodedata
+
+from .storage import latest, snapshot_by_id
+
+
+# These manufacturers occur as an extra leading word in the Sklavenitis title.
+# Retain the rest of the title byte-for-byte after normalisation, including pack size.
+SKLAVENITIS_EXTRA_PREFIXES = frozenset({
+    "ΠΑΠΑΔΟΠΟΥΛΟΥ", "NESTLE", "GARNIER", "PAPOUTSANIS", "DANONE", "ΠΑΥΛΙΔΗΣ",
+    "TASTY", "WELLA", "L'OREAL", "ΚΡΗΤΙΚΟΣ", "ΜΙΝΕΡΒΑ", "TOTTIS", "TSANOS",
+    "ΤΣΑΤΣΑΡΩΝΑΚΗΣ", "ΠΗΓΕΣ", "ΓΙΩΤΗΣ",
+})
+
+
+def _words(value: str) -> list[str]:
+    value = unicodedata.normalize("NFD", value.casefold())
+    value = "".join(char for char in value if unicodedata.category(char) != "Mn")
+    value = value.replace("ς", "σ")
+    return re.findall(r"[^\W_]+", value, flags=re.UNICODE)
+
+
+def _keys(value: str) -> tuple[str, str, tuple[str, ...], tuple[str, ...]]:
+    words = _words(value)
+    canonical = {"τεμαχια": "τεμ", "τεμαχιο": "τεμ", "τμχ": "τεμ", "τεμ": "τεμ",
+                 "gr": "g", "γρ": "g", "g": "g", "lt": "l", "λιτρο": "l",
+                 "λιτρα": "l", "l": "l", "νο": "no", "no": "no"}
+    split = re.findall(r"[^\W\d_]+|\d+", " ".join(words), flags=re.UNICODE)
+    return (" ".join(words), "".join(words), tuple(sorted(words)),
+            tuple(sorted(canonical.get(word, word) for word in split)))
+
+
+def _price_cents(value: object) -> int:
+    try:
+        price = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError("PosoKanei comparison price is invalid") from exc
+    cents = price * 100
+    if not price.is_finite() or price <= 0 or cents != cents.to_integral_value():
+        raise ValueError("PosoKanei comparison price has invalid precision")
+    return int(cents)
+
+
+def read_capture(path: Path, retailer: str) -> tuple[list[dict], int]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("retailer") != retailer:
+        raise ValueError("Comparison capture has the wrong retailer")
+    products = data.get("products")
+    if not isinstance(products, list) or not products:
+        raise ValueError("Comparison capture has no products")
+    priced: list[dict] = []
+    unpriced = 0
+    seen: set[str] = set()
+    for product in products:
+        if not isinstance(product, dict) or not isinstance(product.get("id"), str):
+            raise ValueError("Comparison capture has an invalid product")
+        product_id = product["id"]
+        if product_id in seen:
+            raise ValueError("Comparison capture has duplicate product IDs")
+        seen.add(product_id)
+        name = product.get("name")
+        entries = product.get("retailer_prices")
+        if not isinstance(name, str) or not name.strip() or not isinstance(entries, list):
+            raise ValueError("Comparison capture has an invalid product name or prices")
+        selected = [entry for entry in entries if isinstance(entry, dict)
+                    and entry.get("retailer") == retailer]
+        if len(selected) > 1:
+            raise ValueError("Comparison capture repeats a retailer price")
+        if not selected:
+            unpriced += 1
+            continue
+        priced.append({"id": product_id, "name": name.strip(),
+                       "price_cents": _price_cents(selected[0].get("price"))})
+    return priced, unpriced
+
+
+def _reviewed_links(path: Path | None, baseline_ids: set[str], source: dict[str, sqlite3.Row]) -> dict[str, str]:
+    if path is None:
+        return {}
+    links: dict[str, str] = {}
+    claimed_skus: set[str] = set()
+    with path.open(newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
+        if not reader.fieldnames or not {"posokanei_id", "sku", "source_url", "note"} <= set(reader.fieldnames):
+            raise ValueError("Reviewed links need posokanei_id,sku,source_url,note columns")
+        for row in reader:
+            product_id, sku = row["posokanei_id"].strip(), row["sku"].strip()
+            if (product_id not in baseline_ids or sku not in source
+                    or row["source_url"].strip() != source[sku]["source_url"]
+                    or not row["note"].strip() or product_id in links or sku in claimed_skus):
+                raise ValueError("Reviewed link is missing evidence, duplicated, or outside this snapshot")
+            links[product_id] = sku
+            claimed_skus.add(sku)
+    return links
+
+
+def audit_capture(connection: sqlite3.Connection, capture: Path, retailer: str,
+                  snapshot_id: int | None = None, links_path: Path | None = None) -> dict:
+    snapshot = (snapshot_by_id(connection, retailer, snapshot_id) if snapshot_id is not None
+                else latest(connection, retailer))
+    if snapshot is None:
+        raise ValueError("Retailer snapshot was not found")
+    source = connection.execute(
+        "SELECT sku,name,price_cents,price_unit,source_url FROM quotes WHERE snapshot_id=?",
+        (snapshot["id"],),
+    ).fetchall()
+    if not source:
+        raise ValueError("Retailer snapshot has no quotes")
+    baseline, unpriced = read_capture(capture, retailer)
+    indexes: list[dict[object, set[str]]] = [defaultdict(set) for _ in range(5)]
+    by_sku = {quote["sku"]: quote for quote in source}
+    reviewed = _reviewed_links(links_path, {product["id"] for product in baseline}, by_sku)
+    for quote in source:
+        for index, key in zip(indexes[:4], _keys(quote["name"])):
+            index[key].add(quote["sku"])
+        if retailer == "sklavenitis":
+            prefix, separator, remainder = quote["name"].partition(" ")
+            if separator and prefix.upper() in SKLAVENITIS_EXTRA_PREFIXES:
+                indexes[4][_keys(remainder)[0]].add(quote["sku"])
+
+    proposed: dict[str, tuple[str, str]] = {}
+    unresolved: list[dict] = []
+    reviewed_skus = set(reviewed.values())
+    for product in baseline:
+        if product["id"] in reviewed:
+            proposed[product["id"]] = (reviewed[product["id"]], "reviewed_link")
+            continue
+        title_keys = _keys(product["name"])
+        keys = (*title_keys, title_keys[0])
+        methods = ("exact_title", "compact_title", "same_tokens", "canonical_tokens",
+                   "extra_manufacturer_prefix")
+        for index, key, method in zip(indexes, keys, methods):
+            candidates = index.get(key, set())
+            if candidates:
+                if len(candidates) == 1:
+                    sku = next(iter(candidates))
+                    if sku in reviewed_skus:
+                        unresolved.append({**product, "reason": "claimed_by_reviewed_link",
+                                           "candidate_skus": [sku]})
+                    else:
+                        proposed[product["id"]] = (sku, method)
+                else:
+                    unresolved.append({**product, "reason": "multiple_source_titles",
+                                       "candidate_skus": sorted(candidates)})
+                break
+        else:
+            unresolved.append({**product, "reason": "no_conservative_title_match",
+                               "candidate_skus": []})
+
+    claims = Counter(sku for sku, _ in proposed.values())
+    accepted: list[dict] = []
+    baseline_by_id = {product["id"]: product for product in baseline}
+    for product_id, (sku, method) in proposed.items():
+        product = baseline_by_id[product_id]
+        if claims[sku] > 1:
+            unresolved.append({**product, "reason": "duplicate_baseline_claim",
+                               "candidate_skus": [sku]})
+            continue
+        quote = by_sku[sku]
+        accepted.append({"posokanei_id": product_id, "posokanei_name": product["name"],
+                         "posokanei_price_cents": product["price_cents"], "retailer_sku": sku,
+                         "retailer_name": quote["name"], "retailer_price_cents": quote["price_cents"],
+                         "price_unit": quote["price_unit"], "source_url": quote["source_url"],
+                         "method": method, "same_price": quote["price_cents"] == product["price_cents"]})
+    accepted.sort(key=lambda row: row["posokanei_id"])
+    unresolved.sort(key=lambda row: row["id"])
+    if len(accepted) + len(unresolved) != len(baseline):
+        raise AssertionError("Comparison partition is incomplete")
+    return {
+        "retailer": retailer, "snapshot_id": snapshot["id"],
+        "snapshot_observed_at": snapshot["observed_at"],
+        "baseline_source": str(capture), "baseline_priced_count": len(baseline),
+        "baseline_unpriced_count": unpriced, "retailer_quote_count": len(source),
+        "linked_products": len(accepted),
+        "one_to_one_title_links": sum(row["method"] != "reviewed_link" for row in accepted),
+        "reviewed_link_count": sum(row["method"] == "reviewed_link" for row in accepted),
+        "unresolved_count": len(unresolved),
+        "unresolved_by_reason": dict(Counter(row["reason"] for row in unresolved)),
+        "same_price_count": sum(row["same_price"] for row in accepted),
+        "different_price_count": sum(not row["same_price"] for row in accepted),
+        "baseline_identity_gate_passed": not unresolved,
+        "links": accepted, "unresolved": unresolved,
+    }
+
+
+def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int = 3) -> list[dict]:
+    """Rank possible links for human review; these never count as confirmed coverage."""
+    if not 1 <= per_product <= 10:
+        raise ValueError("Review queue needs between one and ten suggestions per product")
+    source = connection.execute(
+        "SELECT sku,name,price_cents,source_url FROM quotes WHERE snapshot_id=?",
+        (audit["snapshot_id"],),
+    ).fetchall()
+    claimed = {row["retailer_sku"] for row in audit["links"]}
+    available = {row["sku"]: row for row in source if row["sku"] not in claimed}
+    words = {sku: set(_words(row["name"])) for sku, row in available.items()}
+    inverted: dict[str, set[str]] = defaultdict(set)
+    for sku, tokens in words.items():
+        for token in tokens:
+            if len(token) >= 4:
+                inverted[token].add(sku)
+    suggestions: list[dict] = []
+    for product in audit["unresolved"]:
+        baseline_words = _words(product["name"])
+        tokens = set(baseline_words)
+        lead = next((token for token in baseline_words if len(token) >= 3), None)
+        baseline_numbers = sorted(token for token in baseline_words if token.isdigit())
+        rare = sorted((token for token in tokens if len(token) >= 4 and
+                       1 <= len(inverted[token]) <= 250), key=lambda token: len(inverted[token]))[:3]
+        candidates: set[str] = set()
+        for token in rare:
+            candidates.update(inverted[token])
+        ranked: list[tuple[float, str]] = []
+        normalized = " ".join(_words(product["name"]))
+        for sku in candidates:
+            retailer_words = words[sku]
+            if lead and lead not in retailer_words:
+                continue
+            overlap = len(tokens & retailer_words) / len(tokens | retailer_words)
+            similarity = SequenceMatcher(None, normalized,
+                                         " ".join(_words(available[sku]["name"]))).ratio()
+            score = round((overlap + similarity) / 2, 4)
+            if score >= 0.5:
+                ranked.append((score, sku))
+        ranked.sort(key=lambda pair: (
+            sorted(token for token in words[pair[1]] if token.isdigit()) != baseline_numbers,
+            -pair[0], pair[1]))
+        for score, sku in ranked[:per_product]:
+            row = available[sku]
+            suggestions.append({
+                "posokanei_id": product["id"], "posokanei_name": product["name"],
+                "posokanei_price_cents": product["price_cents"], "sku": sku,
+                "retailer_name": row["name"], "retailer_price_cents": row["price_cents"],
+                "source_url": row["source_url"], "title_score": score,
+                "same_numeric_tokens": sorted(token for token in words[sku] if token.isdigit())
+                == baseline_numbers,
+                "same_price": row["price_cents"] == product["price_cents"],
+            })
+    return suggestions
