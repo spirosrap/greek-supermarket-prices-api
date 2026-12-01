@@ -1,0 +1,73 @@
+# Greek Supermarket Prices API
+
+An independent, source-attributed Greek supermarket price service. This repository is a **pilot**, not a complete supermarket catalogue or a replacement for [Kalathi Timon](https://kalathitimon.com/).
+
+The first collector reads AB Vasilopoulos product IDs from its public sitemap and requests a bounded sample of prices from the public storefront endpoint used by its site. A second command imports a retailer-provided CSV feed when one is available. Validated observations go into a local SQLite database. The read API serves only that database; requests to this API never contact a retailer.
+
+The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue independently. No integration or automatic switch is installed.
+
+## Current coverage
+
+| Source | Method | Scope | Status |
+| --- | --- | --- | --- |
+| AB Vasilopoulos | Public product sitemap and storefront request | Bounded sample, 24 products by default | Pilot adapter with a live smoke test |
+| Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
+
+AB's own [robots file](https://www.ab.gr/robots.txt) currently permits the sitemap and storefront request used here. The [AB Eshop terms](https://www.ab.gr/termsConditions-shop) describe product and price presentation and AB's rights in its site content. This project stores price facts, product names, source links, and observation times; it does not copy retailer images or descriptions. The collector identifies itself, has a minimum request interval, stops on 403/429, and does not use accounts, rotating proxies, or browser fingerprint spoofing. Source access and reuse conditions need review before expanding collection or publishing a full data feed.
+
+Prices are the anonymous storefront result, without a chosen delivery postcode. Availability is recorded separately. A listed price may not apply to a particular store, location, promotion, or time of purchase. `coverage_mode` remains `pilot_sample` or `feed_unverified`; neither means full retailer coverage.
+
+## Run locally
+
+Python 3.11 or newer is required. Runtime dependencies are limited to the standard library. Use a supported executable such as `python3.12` for the virtual environment.
+
+```bash
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e .
+pricefeed collect-ab --max-products 24 --batch-size 12
+pricefeed status
+pricefeed serve --host 127.0.0.1 --port 8765
+```
+
+`collect-ab` is an explicit one-shot operation. It makes five requests for the default sample: robots, sitemap index, sitemap, and two product batches. It accepts at most 200 products and batches of at most 25. No scheduler is installed. A failed or incomplete collection leaves the last validated snapshot in place.
+
+For a retailer-supplied feed, use UTF-8 CSV with `sku,name,price_eur,price_unit,observed_at,source_url` columns. `currency` (EUR) and `available` (`true` or `false`) are optional. Each observation needs a timezone-aware timestamp and a public HTTPS source URL:
+
+```bash
+pricefeed import-feed /path/to/retailer.csv --retailer partner --minimum-rows 100
+```
+
+Imported feeds remain marked `feed_unverified` until a coverage agreement and checks are added. Do not put private feeds or local SQLite files in the public repository.
+
+## Read API
+
+The server binds to localhost by default. Its responses include source provenance, observed and published times, coverage mode, discovered and requested counts, and a 48-hour staleness flag.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /healthz` | Process health |
+| `GET /v1/status` | Latest validated snapshot per retailer |
+| `GET /v1/quotes?retailer=ab&limit=50&cursor=` | Paginated quotes, up to 100 per page |
+| `GET /v1/quotes/ab/<sku>` | One product quote |
+
+`price_cents` is the retailer's listed price in integer EUR cents **for `price_unit`** (for example, piece or kilo). It is not a normalized per-kg or per-litre price. `available: false` means the storefront reported the product unavailable even if it supplied a price. A `next_cursor` of `null` ends pagination. Every response includes `Access-Control-Allow-Origin: *`; the write operations are CLI-only.
+
+```bash
+curl -fsS 'http://127.0.0.1:8765/v1/status'
+curl -fsS 'http://127.0.0.1:8765/v1/quotes?retailer=ab&limit=10'
+```
+
+## Validation and promotion
+
+The importer rejects malformed prices, missing source attribution, duplicate product IDs, partial storefront responses, and a candidate whose quote count falls more than 10% below the last snapshot for that retailer. Publication is one SQLite transaction. The read API keeps serving the previous snapshot after a failed import and marks data older than 48 hours stale.
+
+Before Kalathi Timon can use this source for consumer price comparisons, the project needs multiple independently sourced retailers, stable product matching, verified location and promotion semantics, measured coverage, and a monitored collection schedule. [The promotion plan](docs/PROMOTION.md) gives concrete acceptance gates. Until those gates pass, Kalathi Timon remains on its existing PosoKanei-backed refresh.
+
+Run the offline test suite with:
+
+```bash
+PYTHONPATH=src python -m unittest discover -s tests -v
+```
+
+The MIT license covers this project's code. It does not grant rights to retailer data, names, marks, images, or feeds. This project is independent of AB Vasilopoulos and the Greek government.

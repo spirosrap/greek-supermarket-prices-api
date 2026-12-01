@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+from contextlib import closing
+from datetime import datetime, timezone
+from gzip import compress
+from http.server import ThreadingHTTPServer
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import threading
+import unittest
+from urllib.error import HTTPError
+from urllib.request import urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from pricefeed.ab import Candidate, Quote, collect_ab
+from pricefeed.api import make_handler
+from pricefeed.feed import import_csv
+from pricefeed.http import SourceHTTP, SourceUnavailable
+from pricefeed.storage import latest, list_quotes, open_db, publish
+
+
+NOW = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def candidate(count: int, selection: str = "sample:3") -> Candidate:
+    quotes = tuple(Quote("ab", str(10000 + i), f"Item {i}", 100 + i, "EUR", "piece",
+                         f"https://www.ab.gr/el/eshop/example/p/{10000 + i}", NOW)
+                   for i in range(count))
+    return Candidate("ab", "retailer_storefront", "https://www.ab.gr/api/v1/",
+                     "pilot_sample", selection, NOW, 100, 3, quotes)
+
+
+class FakeAB:
+    def get(self, url: str, limit: int = 0) -> bytes:
+        if url.endswith("robots.txt"):
+            return b"User-agent: *\nAllow: /\n"
+        if url.endswith("sitemapindex.xml"):
+            return (b'<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                    b'<sitemap><loc>https://www.ab.gr/sitemapgr/one.xml.gz</loc></sitemap></sitemapindex>')
+        if url.endswith("one.xml.gz"):
+            xml = (b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                   b'<url><loc>https://www.ab.gr/el/eshop/a/p/10001</loc></url>'
+                   b'<url><loc>https://www.ab.gr/el/eshop/b/p/10002</loc></url></urlset>')
+            return compress(xml)
+        raise AssertionError(url)
+
+    def post_json(self, url: str, payload: dict, operation: str, limit: int = 0) -> dict:
+        self.product_ids = payload["variables"]["productCodes"]
+        return {"data": {"products": {"products": [
+            {"code": "10001", "name": "  Γάλα  ", "available": True,
+             "price": {"value": 1.2, "currencyIso": "EUR", "unit": "Κομμάτι"}},
+            {"code": "10002", "name": "Τυρί", "available": False,
+             "price": {"value": 2.45, "currencyIso": "EUR", "unit": "Κιλό"}},
+        ]}}}
+
+
+class AdapterTests(unittest.TestCase):
+    def test_ab_sitemap_batch_and_unavailable_flag(self):
+        source = FakeAB()
+        result = collect_ab(source, max_products=2, batch_size=2)
+        self.assertEqual(result.discovered_count, 2)
+        self.assertEqual(result.scope, "pilot_sample")
+        self.assertEqual(set(source.product_ids), {"10001", "10002"})
+        self.assertEqual([(q.name, q.price_cents, q.price_unit, q.available) for q in result.quotes],
+                         [("Γάλα", 120, "Κομμάτι", True), ("Τυρί", 245, "Κιλό", False)])
+
+    def test_missing_priced_rows_rejects_candidate(self):
+        class Incomplete(FakeAB):
+            def post_json(self, url, payload, operation, limit=0):
+                response = super().post_json(url, payload, operation, limit)
+                response["data"]["products"]["products"][1]["price"] = None
+                return response
+        with self.assertRaisesRegex(SourceUnavailable, "valid prices"):
+            collect_ab(Incomplete(), max_products=2, batch_size=2)
+
+    def test_source_403_is_not_retried(self):
+        from unittest.mock import patch
+        error = HTTPError("https://www.ab.gr/api/v1/", 403, "Forbidden", {}, None)
+        with patch("pricefeed.http.urlopen", side_effect=error) as request:
+            with self.assertRaisesRegex(SourceUnavailable, "HTTP 403"):
+                SourceHTTP(interval=0.5).get("https://www.ab.gr/api/v1/")
+        error.close()
+        request.assert_called_once()
+
+
+class StorageTests(unittest.TestCase):
+    def test_failed_candidate_keeps_prior_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            first = publish(db, candidate(3))
+            self.assertEqual(first, 1)
+            with self.assertRaisesRegex(ValueError, "coverage fell"):
+                publish(db, candidate(2))
+            self.assertEqual(latest(db, "ab")["id"], first)
+            items, cursor = list_quotes(db, first, 2, "")
+            self.assertEqual([item["sku"] for item in items], ["10000", "10001"])
+            self.assertEqual(cursor, "10001")
+
+    def test_feed_import_requires_timestamps_and_unique_skus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "feed.csv"
+            header = "sku,name,price_eur,price_unit,observed_at,source_url,available\n"
+            row = f"ABC,Example,1.23,piece,{NOW},https://retailer.example/products/ABC,true\n"
+            path.write_text(header + row, encoding="utf-8")
+            result = import_csv(path, "partner")
+            self.assertEqual(result.scope, "feed_unverified")
+            self.assertEqual(result.quotes[0].price_cents, 123)
+            path.write_text(header + row + row, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                import_csv(path, "partner")
+
+
+class ApiTests(unittest.TestCase):
+    def test_read_api_exposes_scope_provenance_and_pagination(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "prices.db"
+            with closing(open_db(db_path)) as db:
+                publish(db, candidate(3))
+            server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(db_path))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+                with urlopen(base + "/v1/quotes?retailer=ab&limit=2") as response:
+                    data = json.load(response)
+                self.assertEqual(data["snapshot"]["coverage_mode"], "pilot_sample")
+                self.assertEqual(data["snapshot"]["requested_count"], 3)
+                self.assertEqual(len(data["items"]), 2)
+                self.assertEqual(data["items"][0]["price_unit"], "piece")
+                self.assertEqual(data["next_cursor"], "10001")
+                with urlopen(base + "/v1/quotes?retailer=ab&limit=2&cursor=10001") as response:
+                    next_page = json.load(response)
+                self.assertEqual(next_page["items"][0]["sku"], "10002")
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+
+if __name__ == "__main__":
+    unittest.main()

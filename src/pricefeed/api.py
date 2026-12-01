@@ -1,0 +1,102 @@
+"""Read-only HTTP API backed by the last validated local snapshot."""
+
+from __future__ import annotations
+
+from contextlib import closing
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import re
+import sqlite3
+from urllib.parse import parse_qs, urlparse
+
+from .storage import get_quote, latest, latest_all, list_quotes, open_db
+
+
+RETAILER = re.compile(r"^[a-z][a-z0-9_-]{1,39}$")
+def snapshot_info(row: sqlite3.Row) -> dict:
+    observed = datetime.fromisoformat(row["observed_at"].replace("Z", "+00:00"))
+    age = max(0, int((datetime.now(timezone.utc) - observed).total_seconds()))
+    return {
+        "retailer": row["retailer"], "snapshot_id": row["id"],
+        "source_kind": row["source_kind"], "source_ref": row["source_ref"],
+        "coverage_mode": row["scope"], "observed_at": row["observed_at"],
+        "published_at": row["published_at"], "discovered_count": row["discovered_count"],
+        "requested_count": row["requested_count"], "quote_count": row["quote_count"],
+        "age_seconds": age, "stale": age > 48 * 3600,
+    }
+
+
+def make_handler(db_path: Path):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "Pricefeed/0.1"
+
+        def respond(self, code: int, body: dict) -> None:
+            payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "public, max-age=60")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            if parsed.path == "/healthz":
+                self.respond(200, {"status": "ok"})
+                return
+            try:
+                with closing(open_db(db_path)) as connection:
+                    self.route(parsed.path, parse_qs(parsed.query, max_num_fields=10), connection)
+            except ValueError:
+                self.respond(400, {"error": "invalid_query"})
+            except sqlite3.Error:
+                self.respond(503, {"error": "storage_unavailable"})
+
+        def route(self, path: str, params: dict, connection: sqlite3.Connection) -> None:
+            if path == "/v1/status":
+                snapshots = [snapshot_info(row) for row in latest_all(connection)]
+                self.respond(200, {"status": "pilot" if snapshots else "empty", "retailers": snapshots})
+                return
+            if path == "/v1/quotes":
+                retailer = params.get("retailer", [""])[0]
+                cursor = params.get("cursor", [""])[0]
+                try:
+                    limit = int(params.get("limit", ["50"])[0])
+                except ValueError:
+                    limit = 0
+                if not RETAILER.fullmatch(retailer) or not (1 <= limit <= 100) or len(cursor) > 120:
+                    self.respond(400, {"error": "invalid_query"})
+                    return
+                snapshot = latest(connection, retailer)
+                if not snapshot:
+                    self.respond(404, {"error": "retailer_not_found"})
+                    return
+                items, next_cursor = list_quotes(connection, snapshot["id"], limit, cursor)
+                self.respond(200, {"snapshot": snapshot_info(snapshot), "items": items,
+                                   "next_cursor": next_cursor})
+                return
+            match = re.fullmatch(r"/v1/quotes/([a-z][a-z0-9_-]{1,39})/([a-zA-Z0-9_.-]{1,120})", path)
+            if match:
+                snapshot = latest(connection, match.group(1))
+                item = get_quote(connection, snapshot["id"], match.group(2)) if snapshot else None
+                if item:
+                    self.respond(200, {"snapshot": snapshot_info(snapshot), "item": item})
+                else:
+                    self.respond(404, {"error": "quote_not_found"})
+                return
+            self.respond(404, {"error": "not_found"})
+
+    return Handler
+
+
+def serve(db_path: Path, host: str = "127.0.0.1", port: int = 8765) -> None:
+    server = ThreadingHTTPServer((host, port), make_handler(db_path))
+    print(f"Serving read-only pilot API on http://{host}:{server.server_port}", flush=True)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()

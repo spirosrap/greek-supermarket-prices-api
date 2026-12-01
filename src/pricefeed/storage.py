@@ -1,0 +1,124 @@
+"""Transactional snapshot storage; failed candidates never replace published data."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+import sqlite3
+
+from .ab import Candidate
+
+
+SCHEMA = """
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS snapshots (
+  id INTEGER PRIMARY KEY,
+  retailer TEXT NOT NULL,
+  source_kind TEXT NOT NULL,
+  source_ref TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  selection_key TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  published_at TEXT NOT NULL,
+  discovered_count INTEGER,
+  requested_count INTEGER NOT NULL,
+  quote_count INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS snapshots_latest ON snapshots(retailer, id DESC);
+CREATE TABLE IF NOT EXISTS quotes (
+  snapshot_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE,
+  retailer TEXT NOT NULL,
+  sku TEXT NOT NULL,
+  name TEXT NOT NULL,
+  price_cents INTEGER NOT NULL,
+  currency TEXT NOT NULL,
+  price_unit TEXT NOT NULL,
+  source_url TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  available INTEGER NOT NULL,
+  context TEXT NOT NULL,
+  PRIMARY KEY(snapshot_id, sku)
+);
+"""
+
+
+def open_db(path: Path) -> sqlite3.Connection:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path, timeout=15)
+    connection.row_factory = sqlite3.Row
+    connection.executescript(SCHEMA)
+    return connection
+
+
+def publish(connection: sqlite3.Connection, candidate: Candidate) -> int:
+    if not candidate.quotes or len(candidate.quotes) > candidate.requested_count:
+        raise ValueError("Candidate count is invalid")
+    if len({quote.sku for quote in candidate.quotes}) != len(candidate.quotes):
+        raise ValueError("Candidate has duplicate product IDs")
+    if any(quote.retailer != candidate.retailer or quote.price_cents <= 0
+           or quote.currency != "EUR" for quote in candidate.quotes):
+        raise ValueError("Candidate has an invalid product quote")
+    published_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        previous = connection.execute(
+            "SELECT quote_count FROM snapshots WHERE retailer=? ORDER BY id DESC LIMIT 1",
+            (candidate.retailer,),
+        ).fetchone()
+        if previous and len(candidate.quotes) < previous["quote_count"] * 0.9:
+            raise ValueError("Candidate coverage fell more than 10% below the previous snapshot")
+        row = connection.execute(
+            "INSERT INTO snapshots(retailer,source_kind,source_ref,scope,selection_key,observed_at,"
+            "published_at,discovered_count,requested_count,quote_count) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (candidate.retailer, candidate.source_kind, candidate.source_ref, candidate.scope,
+             candidate.selection_key, candidate.observed_at, published_at, candidate.discovered_count,
+             candidate.requested_count, len(candidate.quotes)),
+        )
+        connection.executemany(
+            "INSERT INTO quotes(snapshot_id,retailer,sku,name,price_cents,currency,price_unit,source_url,observed_at,available,context) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            [(row.lastrowid, quote.retailer, quote.sku, quote.name, quote.price_cents,
+              quote.currency, quote.price_unit, quote.source_url, quote.observed_at,
+              int(quote.available), quote.context)
+             for quote in candidate.quotes],
+        )
+        connection.commit()
+        return int(row.lastrowid)
+    except Exception:
+        connection.rollback()
+        raise
+
+
+def latest(connection: sqlite3.Connection, retailer: str) -> sqlite3.Row | None:
+    return connection.execute(
+        "SELECT * FROM snapshots WHERE retailer=? ORDER BY id DESC LIMIT 1", (retailer,),
+    ).fetchone()
+
+
+def latest_all(connection: sqlite3.Connection) -> list[sqlite3.Row]:
+    return connection.execute(
+        "SELECT s.* FROM snapshots s JOIN "
+        "(SELECT retailer, MAX(id) id FROM snapshots GROUP BY retailer) m ON s.id=m.id ORDER BY s.retailer",
+    ).fetchall()
+
+
+def quote_to_dict(row: sqlite3.Row) -> dict:
+    item = {key: row[key] for key in ("retailer", "sku", "name", "price_cents", "currency", "price_unit",
+                                      "source_url", "observed_at", "context")}
+    item["available"] = bool(row["available"])
+    return item
+
+
+def get_quote(connection: sqlite3.Connection, snapshot_id: int, sku: str) -> dict | None:
+    row = connection.execute("SELECT * FROM quotes WHERE snapshot_id=? AND sku=?",
+                             (snapshot_id, sku)).fetchone()
+    return quote_to_dict(row) if row else None
+
+
+def list_quotes(connection: sqlite3.Connection, snapshot_id: int, limit: int, cursor: str) -> tuple[list[dict], str | None]:
+    rows = connection.execute(
+        "SELECT * FROM quotes WHERE snapshot_id=? AND sku>? ORDER BY sku LIMIT ?",
+        (snapshot_id, cursor, limit + 1),
+    ).fetchall()
+    next_cursor = rows[limit - 1]["sku"] if len(rows) > limit else None
+    return [quote_to_dict(row) for row in rows[:limit]], next_cursor

@@ -1,0 +1,165 @@
+"""AB Vasilopoulos public sitemap and storefront price adapter."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from gzip import decompress
+from hashlib import sha256
+from math import ceil
+import re
+from urllib.parse import urlparse
+from urllib.robotparser import RobotFileParser
+from xml.etree import ElementTree
+
+from .http import SourceHTTP, SourceUnavailable, USER_AGENT
+
+
+ROBOT_URL = "https://www.ab.gr/robots.txt"
+SITEMAP_INDEX = "https://www.ab.gr/sitemapgr/delhaizesitemapindex.xml"
+GRAPHQL_URL = "https://www.ab.gr/api/v1/"
+QUERY = """query GetProductsDetails($productCodes:[String!]!, $lang:String!, $inStockOnly:Boolean!) {
+  products(productIds:$productCodes, lang:$lang, inStockOnly:$inStockOnly) {
+    products { code name url available price { value currencyIso unit } }
+  }
+}"""
+NS = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+CODE_PATTERN = re.compile(r"/p/([0-9]{5,12})/?$")
+
+
+@dataclass(frozen=True)
+class Quote:
+    retailer: str
+    sku: str
+    name: str
+    price_cents: int
+    currency: str
+    price_unit: str
+    source_url: str
+    observed_at: str
+    available: bool = True
+    context: str = "anonymous_default"
+
+
+@dataclass(frozen=True)
+class Candidate:
+    retailer: str
+    source_kind: str
+    source_ref: str
+    scope: str
+    selection_key: str
+    observed_at: str
+    discovered_count: int | None
+    requested_count: int
+    quotes: tuple[Quote, ...]
+
+
+def _locations(raw: bytes) -> list[str]:
+    try:
+        root = ElementTree.fromstring(raw)
+    except ElementTree.ParseError as exc:
+        raise SourceUnavailable("Retailer sitemap is invalid XML") from exc
+    return [node.text.strip() for node in root.findall("s:sitemap/s:loc", NS)
+            + root.findall("s:url/s:loc", NS) if node.text]
+
+
+def _approved_sitemap(url: str) -> bool:
+    parsed = urlparse(url)
+    return (parsed.scheme == "https" and parsed.netloc == "www.ab.gr"
+            and parsed.path.startswith("/sitemapgr/") and parsed.path.endswith(".xml.gz"))
+
+
+def discover_product_urls(http: SourceHTTP) -> dict[str, str]:
+    robots = RobotFileParser()
+    robots.parse(http.get(ROBOT_URL, limit=200_000).decode("utf-8").splitlines())
+    if not all(robots.can_fetch(USER_AGENT, url) for url in (SITEMAP_INDEX, GRAPHQL_URL)):
+        raise SourceUnavailable("Retailer robots policy does not allow this collection path")
+    sitemap_urls = _locations(http.get(SITEMAP_INDEX, limit=1_000_000))
+    if not sitemap_urls or len(sitemap_urls) > 20 or not all(map(_approved_sitemap, sitemap_urls)):
+        raise SourceUnavailable("Retailer sitemap index changed unexpectedly")
+    products: dict[str, str] = {}
+    for sitemap_url in sitemap_urls:
+        if not robots.can_fetch(USER_AGENT, sitemap_url):
+            raise SourceUnavailable("Retailer robots policy excludes a sitemap")
+        compressed = http.get(sitemap_url, limit=8_000_000)
+        try:
+            xml = decompress(compressed)
+        except (OSError, EOFError) as exc:
+            raise SourceUnavailable("Retailer sitemap is not valid gzip") from exc
+        if len(xml) > 60_000_000:
+            raise SourceUnavailable("Retailer sitemap exceeds the safety limit")
+        for url in _locations(xml):
+            parsed = urlparse(url)
+            match = CODE_PATTERN.search(parsed.path)
+            if parsed.scheme != "https" or parsed.netloc != "www.ab.gr" or not match:
+                continue
+            products.setdefault(match.group(1), url)
+    if not products:
+        raise SourceUnavailable("Retailer sitemap listed no product pages")
+    return products
+
+
+def _price_cents(value: object) -> int:
+    try:
+        price = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise SourceUnavailable("Retailer price was invalid") from exc
+    cents = price * 100
+    if not price.is_finite() or price <= 0 or price > 10_000 or cents != cents.to_integral_value():
+        raise SourceUnavailable("Retailer price was outside the accepted range or precision")
+    return int(cents)
+
+
+def _quote(row: dict, source_url: str, observed_at: str) -> Quote:
+    sku = str(row.get("code", ""))
+    if not CODE_PATTERN.search("/p/" + sku):
+        raise SourceUnavailable("Retailer product ID was invalid")
+    name = row.get("name")
+    price = row.get("price")
+    if not isinstance(name, str) or not name.strip() or not isinstance(price, dict):
+        raise SourceUnavailable("Retailer product name or price was missing")
+    if price.get("currencyIso") != "EUR":
+        raise SourceUnavailable("Retailer price currency was not EUR")
+    unit = price.get("unit")
+    if not isinstance(unit, str) or not unit.strip() or len(unit) > 40:
+        raise SourceUnavailable("Retailer price unit was missing")
+    return Quote("ab", sku, name.strip(), _price_cents(price.get("value")),
+                 "EUR", unit.strip(), source_url, observed_at, row.get("available") is not False)
+
+
+def collect_ab(http: SourceHTTP, max_products: int = 24, batch_size: int = 12) -> Candidate:
+    if not (1 <= max_products <= 200 and 1 <= batch_size <= 25):
+        raise ValueError("Pilot collection allows 1-200 products in batches of 1-25")
+    product_urls = discover_product_urls(http)
+    all_codes = sorted(product_urls, key=lambda code: sha256(code.encode()).digest())
+    selected = sorted(all_codes[:max_products])
+    if len(selected) < max_products:
+        raise SourceUnavailable("Retailer sitemap has fewer products than requested")
+    observed_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    quotes: dict[str, Quote] = {}
+    for offset in range(0, len(selected), batch_size):
+        batch = selected[offset:offset + batch_size]
+        payload = {"operationName": "GetProductsDetails", "query": QUERY,
+                   "variables": {"productCodes": batch, "lang": "gr", "inStockOnly": False}}
+        result = http.post_json(GRAPHQL_URL, payload, "GetProductsDetails")
+        if result.get("errors"):
+            raise SourceUnavailable("Retailer product request returned GraphQL errors")
+        rows = (result.get("data") or {}).get("products")
+        rows = rows.get("products") if isinstance(rows, dict) else None
+        if not isinstance(rows, list):
+            raise SourceUnavailable("Retailer product request changed shape")
+        for row in rows:
+            if not isinstance(row, dict) or str(row.get("code")) not in product_urls:
+                raise SourceUnavailable("Retailer returned an unexpected product")
+            sku = str(row["code"])
+            if sku not in batch or sku in quotes:
+                raise SourceUnavailable("Retailer returned a duplicate or unrequested product")
+            if row.get("price") is None:
+                continue
+            quotes[sku] = _quote(row, product_urls[sku], observed_at)
+    if len(quotes) < max(1, ceil(max_products * 0.9)):
+        raise SourceUnavailable(f"Only {len(quotes)} of {max_products} sampled products had valid prices")
+    return Candidate("ab", "retailer_storefront", GRAPHQL_URL, "pilot_sample",
+                     f"ab:sitemap-hash-sample:{max_products}", observed_at,
+                     len(product_urls), len(selected), tuple(quotes[sku] for sku in sorted(quotes)))
