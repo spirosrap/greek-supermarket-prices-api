@@ -10,7 +10,7 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
-| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Third same-day full local run saved 15,301 priced SKUs with manufacturer; 1,019 of 3,631 priced PosoKanei AB listings linked automatically, 1,034 with 15 additional local reviews, 2,597 unresolved; multi-day freshness and completeness remain unverified |
+| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Third same-day full local run saved 15,301 priced SKUs with manufacturer; 1,019 of 3,631 priced PosoKanei AB listings linked automatically, 1,130 with 111 additional local reviews, 2,501 unresolved; multi-day freshness and completeness remain unverified |
 | Sklavenitis | Public product sitemap, category pages, and public region previews | Explicit full local passes; no production schedule | Five eMarket hubs saved 17,157 distinct priced SKUs in separate local databases; 3,328 of 6,111 PosoKanei priced listings conservatively linked in at least one hub after a focused review, 2,783 unresolved |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
@@ -134,7 +134,7 @@ The [AB repeatability check](docs/AB_REPEATABILITY_2026-12-01.md) compares two f
 
 [The AB parent-brand follow-up](docs/AB_PARENT_BRAND_REVIEW_2026-12-01.md) records 18 additional conservative identity links and guarded review suggestions for 102 remaining listings.
 
-[The AB focused review](docs/AB_FOCUSED_REVIEW_2026-12-01.md) records 15 individually accepted ID/SKU links and the remaining 2,597-listing priced comparison gap.
+[The AB focused review](docs/AB_FOCUSED_REVIEW_2026-12-01.md) records the first 15 individually accepted ID/SKU links. [The AB review continuation](docs/AB_REVIEW_CONTINUATION_2026-12-01.md) records 96 further accepted pairs and the remaining 2,501-listing priced comparison gap.
 
 Run the offline test suite with:
 
