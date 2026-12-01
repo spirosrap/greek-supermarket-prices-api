@@ -71,7 +71,28 @@ class AdapterTests(unittest.TestCase):
                 f'<script>window.dataLayer.push({json.dumps(event)});</script>').encode()
         quote = parse_product(html, "https://www.sklavenitis.gr/example/", NOW)
         self.assertEqual((quote["sku"], quote["price_cents"], quote["price_unit"],
-                          quote["available"]), ("1645325", 168, "τεμ.", False))
+                          quote["analytics_price_cents"], quote["available"]),
+                         ("1645325", None, None, 168, False))
+        banana = {"sku": "1168271", "unitDisplay": "γρ.", "step": 1300,
+                  "notBuyable": False, "stock": {"available": 31200}}
+        banana_event = {"event": "view_item", "ecommerce": {"currency": "EUR", "items": [
+            {"item_id": "1168271", "item_name": "Μπανάνες", "price": 2.44}]}}
+        banana_html = (f'<div data-plugin-product="{escape(json.dumps(banana))}"></div>'
+                       '<div class="main-price"><div class="price" data-price="1,88">'
+                       '1,88 €<span>/κιλό</span></div></div>'
+                       f'<script>window.dataLayer.push({json.dumps(banana_event)});</script>').encode()
+        banana_quote = parse_product(banana_html, "https://www.sklavenitis.gr/example/", NOW)
+        self.assertEqual((banana_quote["price_cents"], banana_quote["price_unit"],
+                          banana_quote["analytics_price_cents"], banana_quote["selection_step"],
+                          banana_quote["selection_unit"], banana_quote["available"]),
+                         (188, "κιλό", 244, 1300, "γρ.", True))
+        discounted = banana_html.replace(
+            'data-price="1,88">1,88 €<span>/κιλό'.encode(),
+            'data-price="1,55">1,86 €<span>/συσκ.'.encode(),
+        ).replace(b'"price": 2.44', b'"price": 1.86')
+        discounted_quote = parse_product(discounted, "https://www.sklavenitis.gr/example/", NOW)
+        self.assertEqual((discounted_quote["price_cents"], discounted_quote["price_unit"],
+                          discounted_quote["analytics_price_cents"]), (186, "συσκ.", 186))
         event["ecommerce"]["items"][0]["item_id"] = "9999999"
         invalid = (f'<div data-plugin-product="{escape(json.dumps(product))}"></div>'
                    f'<script>window.dataLayer.push({json.dumps(event)});</script>').encode()

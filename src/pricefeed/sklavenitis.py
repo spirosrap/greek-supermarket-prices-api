@@ -14,6 +14,11 @@ from .http import SourceHTTP, SourceUnavailable, USER_AGENT
 
 
 ROBOT_URL = "https://www.sklavenitis.gr/robots.txt"
+DISPLAY_PRICE = re.compile(
+    r'<div\s+class="price"\s+data-price="[^"]+"[^>]*>\s*'
+    r'([0-9]+,[0-9]{2})\s*€\s*<span>\s*/([^<]+)</span>',
+    re.IGNORECASE,
+)
 
 
 class _ProductAttributes(HTMLParser):
@@ -75,16 +80,28 @@ def parse_product(raw: bytes, url: str, observed_at: str) -> dict:
     if (item.get("item_id") != sku or not isinstance(item.get("item_name"), str)
             or not item["item_name"].strip()):
         raise SourceUnavailable("Sklavenitis price event does not match product")
-    try:
-        price = Decimal(str(item.get("price")))
-    except (InvalidOperation, ValueError) as exc:
-        raise SourceUnavailable("Sklavenitis product price is invalid") from exc
-    cents = price * 100
-    if not price.is_finite() or price <= 0 or price > 10_000 or cents != cents.to_integral_value():
-        raise SourceUnavailable("Sklavenitis product price is outside accepted range")
+    def price_cents(value: object) -> int:
+        try:
+            price = Decimal(str(value).replace(",", "."))
+        except (InvalidOperation, ValueError) as exc:
+            raise SourceUnavailable("Sklavenitis product price is invalid") from exc
+        cents = price * 100
+        if not price.is_finite() or price <= 0 or price > 10_000 or cents != cents.to_integral_value():
+            raise SourceUnavailable("Sklavenitis product price is outside accepted range")
+        return int(cents)
+
+    displayed = DISPLAY_PRICE.findall(html)
+    if len(displayed) > 1:
+        raise SourceUnavailable("Sklavenitis page has ambiguous displayed prices")
+    displayed_cents = price_cents(displayed[0][0]) if displayed else None
+    displayed_unit = displayed[0][1].strip() if displayed else None
+    if displayed and not displayed_unit:
+        raise SourceUnavailable("Sklavenitis displayed price unit is missing")
     return {
         "retailer": "sklavenitis", "sku": sku, "name": item["item_name"].strip(),
-        "price_cents": int(cents), "currency": "EUR", "price_unit": unit.strip(),
+        "price_cents": displayed_cents, "currency": "EUR", "price_unit": displayed_unit,
+        "analytics_price_cents": price_cents(item.get("price")),
+        "selection_step": product.get("step"), "selection_unit": unit.strip(),
         "available": not product["notBuyable"] and stock["available"] > 0,
         "source_url": url, "observed_at": observed_at, "context": "anonymous_default",
     }

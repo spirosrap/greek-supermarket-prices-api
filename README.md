@@ -11,7 +11,7 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
 | AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Two same-day full local runs matched; multi-day freshness and completeness remain unverified |
-| Sklavenitis | One public product page per explicit probe | Diagnostic only; no storage or API publication | Page parser tested on two anonymous product pages; catalogue discovery and reuse unresolved |
+| Sklavenitis | One public product page per explicit probe | Diagnostic only; no catalogue storage or API publication | 7,680 unique sitemap URLs; 24-page bounded sample parsed; weighted and unavailable cases checked separately |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
 AB's own [robots file](https://www.ab.gr/robots.txt) currently permits the sitemap and storefront request used here. The [AB Eshop terms](https://www.ab.gr/termsConditions-shop) describe product and price presentation and AB's rights in its site content. This project stores price facts, product names, source links, and observation times; it does not copy retailer images or descriptions. The collector identifies itself, has a minimum request interval, stops on 403/429, and does not use accounts, rotating proxies, or browser fingerprint spoofing. Source access and reuse conditions need review before expanding collection or publishing a full data feed.
@@ -42,7 +42,7 @@ pricefeed compare-snapshots --retailer ab --db .local/prices.db
 
 Pass `--older-id` and `--newer-id` together to compare a particular pair. Price movement excludes products whose price unit or collection context changed.
 
-For bounded second-source inspection, `probe-sklavenitis` reads robots and one explicitly supplied public product URL, then prints SKU, listed price, sale unit, and availability. It does not write to SQLite or serve the result through this API:
+For bounded second-source inspection, `probe-sklavenitis` reads robots and one explicitly supplied public product URL, then prints SKU, the visible sale price and unit when present, a separate analytics price, selection step, and availability. A weighed product's analytics price can represent an estimated initial quantity rather than its per-kilo price; an unavailable page may expose only the analytics price. The diagnostic does not write to SQLite or serve the result through this API:
 
 ```bash
 pricefeed probe-sklavenitis 'https://www.sklavenitis.gr/path/to/product/'
