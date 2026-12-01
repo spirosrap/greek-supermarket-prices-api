@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 
 from .ab import Candidate
+from .text import words
 
 
 SCHEMA = """
@@ -210,3 +211,21 @@ def list_quotes(connection: sqlite3.Connection, snapshot_id: int, limit: int, cu
     ).fetchall()
     next_cursor = rows[limit - 1]["sku"] if len(rows) > limit else None
     return [quote_to_dict(row) for row in rows[:limit]], next_cursor
+
+
+def search_quotes(connection: sqlite3.Connection, snapshot_id: int, query: str,
+                  limit: int, cursor: str) -> tuple[list[dict], str | None]:
+    """Search one saved snapshot by accent-insensitive title prefixes, never the retailer site."""
+    terms = words(query)
+    matches: list[sqlite3.Row] = []
+    for row in connection.execute(
+        "SELECT * FROM quotes WHERE snapshot_id=? AND sku>? ORDER BY sku",
+        (snapshot_id, cursor),
+    ):
+        title = words(row["name"])
+        if all(any(token.startswith(term) for token in title) for term in terms):
+            matches.append(row)
+            if len(matches) > limit:
+                break
+    next_cursor = matches[limit - 1]["sku"] if len(matches) > limit else None
+    return [quote_to_dict(row) for row in matches[:limit]], next_cursor

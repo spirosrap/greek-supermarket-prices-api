@@ -77,14 +77,18 @@ The server binds to localhost by default and opens an existing SQLite database i
 | `GET /v1/status` | Latest validated snapshot per retailer |
 | `GET /v1/snapshots?retailer=ab&limit=50&before_id=` | Newest-first snapshot history, up to 100 per page |
 | `GET /v1/quotes?retailer=ab&limit=50&cursor=` | Paginated quotes, up to 100 per page |
+| `GET /v1/quotes?retailer=sklavenitis&q=μαρατ%20φραουλ&limit=50&cursor=` | Search one saved retailer snapshot by accent-insensitive title prefixes |
 | `GET /v1/quotes/ab/<sku>` | One product quote |
 Add `snapshot_id=<id>` to either quotes endpoint to read a past snapshot. The ID must belong to the requested retailer. History pagination returns `next_before_id`; `null` ends the list. Historical quotes retain their original observation time and can be stale.
 
 `price_cents` is the retailer's listed price in integer EUR cents **for `price_unit`** (for example, piece or kilo). It is not a normalized per-kg or per-litre price. `available: false` means the storefront reported the product unavailable even if it supplied a price. A `next_cursor` of `null` ends pagination. Every response includes `Access-Control-Allow-Origin: *`; the write operations are CLI-only.
 
+Optional `q` on `/v1/quotes` searches the selected saved snapshot; it never requests a retailer site. All query words must match the beginning of a title word after case and accent normalization. The query accepts 2–120 characters and up to eight words. Search results retain the normal SKU cursor, source attribution, and snapshot freshness. This is title search over individual retailer quotes, not cross-retailer product identity or proof of catalogue completeness. It currently scans the selected snapshot, so a larger deployment will need an index and load testing.
+
 ```bash
 curl -fsS 'http://127.0.0.1:8765/v1/status'
 curl -fsS 'http://127.0.0.1:8765/v1/quotes?retailer=ab&limit=10'
+curl -fsS 'http://127.0.0.1:8765/v1/quotes?retailer=sklavenitis&q=%CE%BC%CE%B1%CF%81%CE%B1%CF%84%20%CF%86%CF%81%CE%B1%CE%BF%CF%85%CE%BB&limit=10'
 ```
 
 ## Validation and promotion
@@ -104,6 +108,8 @@ The [AB repeatability check](docs/AB_REPEATABILITY_2026-12-01.md) compares two f
 [The Sklavenitis–PosoKanei cross-check](docs/SKLAVENITIS_POSOKANEI_CROSSCHECK_2026-12-01.md) records the current priced-product baseline, exact-title sample, mutable sitemap counts, and unresolved identity matches. A larger URL count does not establish that every PosoKanei product is covered.
 
 [The Sklavenitis coverage review](docs/SKLAVENITIS_COVERAGE_REVIEW_2026-12-01.md) records the next local identity decisions, a rejected near-match, live checks of price differences, and the remaining gap.
+
+[The identifier and search follow-up](docs/IDENTIFIER_AND_SEARCH_2026-12-01.md) records the bounded product-page inspection and the new local title-search endpoint.
 
 Run the offline test suite with:
 

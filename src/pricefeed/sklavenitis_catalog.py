@@ -16,7 +16,7 @@ from xml.etree import ElementTree
 
 from .ab import Candidate, Quote
 from .http import SourceHTTP, SourceUnavailable, USER_AGENT
-from .sklavenitis import DISPLAY_PRICE, ROBOT_URL
+from .sklavenitis import DISPLAY_PRICE, ROBOT_URL, SKU
 
 
 ORIGIN = "https://www.sklavenitis.gr"
@@ -26,8 +26,6 @@ SITEMAP_CHILD = re.compile(r"/sitemap/Products/[0-9]+\.xml\Z")
 CARD_START = re.compile(r"<div\s+data-plugin-product=")
 TITLE = re.compile(r'<h4 class="product__title">\s*<a href="([^"]+)">([^<]+)</a>')
 NEXT_PAGE = re.compile(r'<section class="pagination go-next" data-pg="([0-9]+)"')
-# Colour and scent variants append a lowercase suffix to the numeric product code.
-SKU = re.compile(r"[0-9]{5,12}[a-z]{0,24}\Z")
 
 
 def _utc_now() -> str:

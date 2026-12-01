@@ -11,8 +11,9 @@ import re
 import sqlite3
 from urllib.parse import parse_qs, urlparse
 
-from .storage import (get_quote, latest, latest_all, list_quotes, list_snapshots,
+from .storage import (get_quote, latest, latest_all, list_quotes, list_snapshots, search_quotes,
                       open_read_db, snapshot_by_id)
+from .text import words
 
 
 RETAILER = re.compile(r"^[a-z][a-z0-9_-]{1,39}$")
@@ -51,7 +52,8 @@ def make_handler(db_path: Path):
                 return
             try:
                 with closing(open_read_db(db_path)) as connection:
-                    self.route(parsed.path, parse_qs(parsed.query, max_num_fields=10), connection)
+                    self.route(parsed.path, parse_qs(parsed.query, max_num_fields=10,
+                                                     keep_blank_values=True), connection)
             except ValueError:
                 self.respond(400, {"error": "invalid_query"})
             except sqlite3.Error:
@@ -86,11 +88,17 @@ def make_handler(db_path: Path):
             if path == "/v1/quotes":
                 retailer = params.get("retailer", [""])[0]
                 cursor = params.get("cursor", [""])[0]
+                query_values = params.get("q")
                 try:
                     limit = int(params.get("limit", ["50"])[0])
                 except ValueError:
                     limit = 0
                 if not RETAILER.fullmatch(retailer) or not (1 <= limit <= 100) or len(cursor) > 120:
+                    self.respond(400, {"error": "invalid_query"})
+                    return
+                if query_values is not None and (len(query_values) != 1 or
+                        not 2 <= len(query_values[0].strip()) <= 120 or
+                        not 1 <= len(words(query_values[0])) <= 8):
                     self.respond(400, {"error": "invalid_query"})
                     return
                 snapshot_id = positive_id("snapshot_id")
@@ -100,9 +108,16 @@ def make_handler(db_path: Path):
                     self.respond(404, {"error": "snapshot_not_found" if snapshot_id
                                        else "retailer_not_found"})
                     return
-                items, next_cursor = list_quotes(connection, snapshot["id"], limit, cursor)
-                self.respond(200, {"snapshot": snapshot_info(snapshot), "items": items,
-                                   "next_cursor": next_cursor})
+                if query_values is None:
+                    items, next_cursor = list_quotes(connection, snapshot["id"], limit, cursor)
+                else:
+                    items, next_cursor = search_quotes(connection, snapshot["id"],
+                                                       query_values[0], limit, cursor)
+                body = {"snapshot": snapshot_info(snapshot), "items": items,
+                        "next_cursor": next_cursor}
+                if query_values is not None:
+                    body["query"] = query_values[0].strip()
+                self.respond(200, body)
                 return
             match = re.fullmatch(r"/v1/quotes/([a-z][a-z0-9_-]{1,39})/([a-zA-Z0-9_.-]{1,120})", path)
             if match:

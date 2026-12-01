@@ -14,6 +14,7 @@ from .http import SourceHTTP, SourceUnavailable, USER_AGENT
 
 
 ROBOT_URL = "https://www.sklavenitis.gr/robots.txt"
+SKU = re.compile(r"[0-9]{5,12}[a-z]{0,24}\Z")
 DISPLAY_PRICE = re.compile(
     r'<div\s+class="price"\s+data-price="[^"]+"[^>]*>\s*'
     r'([0-9]+,[0-9]{2})\s*€\s*<span>\s*/([^<]+)</span>',
@@ -51,7 +52,7 @@ def parse_product(raw: bytes, url: str, observed_at: str) -> dict:
     sku = product.get("sku")
     unit = product.get("unitDisplay")
     stock = product.get("stock")
-    if (not isinstance(sku, str) or not re.fullmatch(r"[0-9]{5,12}", sku)
+    if (not isinstance(sku, str) or not SKU.fullmatch(sku)
             or not isinstance(unit, str) or not unit.strip()
             or not isinstance(stock, dict) or type(product.get("notBuyable")) is not bool
             or not isinstance(stock.get("available"), (int, float))):
