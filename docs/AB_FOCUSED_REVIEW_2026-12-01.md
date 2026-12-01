@@ -29,3 +29,5 @@ pricefeed audit-posokanei .local/posokanei-ab.json \
 ```
 
 The next review should prioritize the remaining unique brand/pack candidates and explicitly reject wrong-brand, flavor, or pack alternatives. Later-day freshness and location/promotion checks remain separate gates before consumer use.
+
+A [subsequent focused review](AB_REVIEW_CONTINUATION_2026-12-01.md) accepted 96 more pairs against the same saved captures. The figures above describe this earlier review stage.
