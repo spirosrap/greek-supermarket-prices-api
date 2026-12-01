@@ -44,10 +44,17 @@ def snapshot_info(row: sqlite3.Row) -> dict:
 
 
 def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
-                 cors_origin: str | None = None):
+                 cors_origin: str | None = None,
+                 required_snapshots: dict[str, str] | None = None):
     region_dbs = dict(region_dbs or {})
+    required_snapshots = dict(required_snapshots or {})
     if set(region_dbs) - set(HUBS):
         raise ValueError("Unknown Sklavenitis public region")
+    if any(not RETAILER.fullmatch(retailer) or not selection_key
+           for retailer, selection_key in required_snapshots.items()):
+        raise ValueError("Required snapshots need a retailer and selection key")
+    if region_dbs and "sklavenitis" in required_snapshots:
+        raise ValueError("Regional Sklavenitis snapshots are required by --region-db")
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "Pricefeed/0.1"
@@ -56,7 +63,8 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
             payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "private, max-age=60")
+            self.send_header("Cache-Control", "no-store" if self.path.startswith("/readyz")
+                             else "private, max-age=60")
             if cors_origin:
                 self.send_header("Vary", "Origin")
             if cors_origin and self.headers.get("Origin") == cors_origin:
@@ -73,6 +81,30 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
                 return
             try:
                 params = parse_qs(parsed.query, max_num_fields=10, keep_blank_values=True)
+                if parsed.path == "/readyz":
+                    checks = []
+                    with closing(open_read_db(db_path)) as connection:
+                        for retailer, selection_key in sorted(required_snapshots.items()):
+                            row = latest(connection, retailer)
+                            info = snapshot_info(row) if row else None
+                            state = ("missing" if info is None else
+                                     "selection_mismatch" if info["selection_key"] != selection_key else
+                                     "stale" if info["stale"] else "ready")
+                            checks.append({"retailer": retailer, "required_selection_key": selection_key,
+                                           "state": state, "snapshot": info})
+                    for region, path in sorted(region_dbs.items()):
+                        with closing(open_read_db(path)) as connection:
+                            row = latest(connection, "sklavenitis")
+                            info = snapshot_info(row) if row else None
+                            state = ("missing" if info is None else
+                                     "selection_mismatch" if not _region_selection_valid(row, region) else
+                                     "stale" if info["stale"] else "ready")
+                            checks.append({"retailer": "sklavenitis", "region": region,
+                                           "state": state, "snapshot": info})
+                    ready = bool(checks) and all(check["state"] == "ready" for check in checks)
+                    self.respond(200 if ready else 503,
+                                 {"status": "ready" if ready else "not_ready", "checks": checks})
+                    return
                 if parsed.path == "/v1/status":
                     with closing(open_read_db(db_path)) as connection:
                         snapshots = [snapshot_info(row) for row in latest_all(connection)
@@ -200,12 +232,14 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
 
 
 def serve(db_path: Path, host: str = "127.0.0.1", port: int = 8765,
-          region_dbs: dict[str, Path] | None = None, cors_origin: str | None = None) -> None:
+          region_dbs: dict[str, Path] | None = None, cors_origin: str | None = None,
+          required_snapshots: dict[str, str] | None = None) -> None:
     for region, path in (region_dbs or {}).items():
         with closing(open_read_db(path)) as connection:
             if not _region_selection_valid(latest(connection, "sklavenitis"), region):
                 raise ValueError(f"{region} database has no matching Sklavenitis hub snapshot")
-    server = ThreadingHTTPServer((host, port), make_handler(db_path, region_dbs, cors_origin))
+    server = ThreadingHTTPServer((host, port),
+                                 make_handler(db_path, region_dbs, cors_origin, required_snapshots))
     print(f"Serving read-only pilot API on http://{host}:{server.server_port}", flush=True)
     try:
         server.serve_forever()
