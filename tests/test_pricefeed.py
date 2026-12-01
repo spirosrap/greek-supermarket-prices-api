@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from gzip import compress
+from html import escape
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -21,7 +22,8 @@ from pricefeed.ab import Candidate, Quote, collect_ab
 from pricefeed.api import make_handler
 from pricefeed.feed import import_csv
 from pricefeed.http import SourceHTTP, SourceUnavailable
-from pricefeed.storage import latest, list_quotes, open_db, publish
+from pricefeed.sklavenitis import parse_product
+from pricefeed.storage import compare_snapshots, latest, list_quotes, open_db, publish
 
 
 NOW = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -60,6 +62,22 @@ class FakeAB:
 
 
 class AdapterTests(unittest.TestCase):
+    def test_sklavenitis_probe_reads_product_event_and_stock(self):
+        product = {"sku": "1645325", "unitDisplay": "τεμ.", "notBuyable": True,
+                   "stock": {"available": 0}}
+        event = {"event": "view_item", "ecommerce": {"currency": "EUR", "items": [
+            {"item_id": "1645325", "item_name": "Γιαούρτι 240g", "price": 1.68}]}}
+        html = (f'<div data-plugin-product="{escape(json.dumps(product))}"></div>'
+                f'<script>window.dataLayer.push({json.dumps(event)});</script>').encode()
+        quote = parse_product(html, "https://www.sklavenitis.gr/example/", NOW)
+        self.assertEqual((quote["sku"], quote["price_cents"], quote["price_unit"],
+                          quote["available"]), ("1645325", 168, "τεμ.", False))
+        event["ecommerce"]["items"][0]["item_id"] = "9999999"
+        invalid = (f'<div data-plugin-product="{escape(json.dumps(product))}"></div>'
+                   f'<script>window.dataLayer.push({json.dumps(event)});</script>').encode()
+        with self.assertRaisesRegex(SourceUnavailable, "does not match"):
+            parse_product(invalid, "https://www.sklavenitis.gr/example/", NOW)
+
     def test_ab_sitemap_batch_and_unavailable_flag(self):
         source = FakeAB()
         result = collect_ab(source, max_products=2, batch_size=2)
@@ -87,14 +105,39 @@ class AdapterTests(unittest.TestCase):
     def test_source_403_is_not_retried(self):
         from unittest.mock import patch
         error = HTTPError("https://www.ab.gr/api/v1/", 403, "Forbidden", {}, None)
-        with patch("pricefeed.http.urlopen", side_effect=error) as request:
+        with patch("pricefeed.http.build_opener") as opener:
+            opener.return_value.open.side_effect = error
             with self.assertRaisesRegex(SourceUnavailable, "HTTP 403"):
                 SourceHTTP(interval=0.5).get("https://www.ab.gr/api/v1/")
         error.close()
-        request.assert_called_once()
+        opener.return_value.open.assert_called_once()
+
+    def test_source_redirect_cannot_leave_approved_origin(self):
+        from pricefeed.http import _SameOriginRedirect
+        with self.assertRaisesRegex(SourceUnavailable, "redirected outside"):
+            _SameOriginRedirect("www.sklavenitis.gr").redirect_request(
+                None, None, 302, "Found", {}, "https://example.com/product")
 
 
 class StorageTests(unittest.TestCase):
+    def test_comparison_excludes_changed_units_from_price_movement(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            first = publish(db, candidate(3))
+            changed = candidate(3)
+            changed = replace(changed, quotes=(replace(changed.quotes[0], price_cents=150),
+                                               replace(changed.quotes[1], available=False),
+                                               replace(changed.quotes[2], price_unit="kilo")))
+            second = publish(db, changed)
+            result = compare_snapshots(db, "ab")
+            self.assertEqual((result["older_snapshot_id"], result["newer_snapshot_id"]),
+                             (first, second))
+            self.assertEqual(result["retention_percent"], 100.0)
+            self.assertEqual((result["price_increased"], result["price_decreased"],
+                              result["price_unchanged"], result["price_unit_changed"],
+                              result["availability_changed"]), (1, 0, 1, 1, 1))
+            with self.assertRaisesRegex(ValueError, "chronological order"):
+                compare_snapshots(db, "ab", second, first)
+
     def test_failed_candidate_keeps_prior_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
             first = publish(db, candidate(3))

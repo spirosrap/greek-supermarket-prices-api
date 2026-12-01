@@ -11,6 +11,7 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
 | AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Full mode is unverified for completeness and repeatability |
+| Sklavenitis | One public product page per explicit probe | Diagnostic only; no storage or API publication | Page parser tested on two anonymous product pages; catalogue discovery and reuse unresolved |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
 AB's own [robots file](https://www.ab.gr/robots.txt) currently permits the sitemap and storefront request used here. The [AB Eshop terms](https://www.ab.gr/termsConditions-shop) describe product and price presentation and AB's rights in its site content. This project stores price facts, product names, source links, and observation times; it does not copy retailer images or descriptions. The collector identifies itself, has a minimum request interval, stops on 403/429, and does not use accounts, rotating proxies, or browser fingerprint spoofing. Source access and reuse conditions need review before expanding collection or publishing a full data feed.
@@ -26,12 +27,26 @@ python3.12 -m venv .venv
 . .venv/bin/activate
 python -m pip install -e .
 pricefeed collect-ab --max-products 24 --batch-size 12
-    pricefeed collect-ab --full --batch-size 25
+pricefeed collect-ab --full --batch-size 25
 pricefeed status
 pricefeed serve --host 127.0.0.1 --port 8765
 ```
 
 `collect-ab` is an explicit one-shot operation. It makes five requests for the default sample: robots, sitemap index, sitemap, and two product batches. Sample mode accepts at most 200 products. `--full` requests every product ID in the current sitemap (with a 25,000-ID safety limit). Both modes batch at most 25 products, wait at least half a second between source requests, and stop on access denials or rate limits. Full mode is marked `storefront_sitemap_unverified`; a sitemap listing is not proof of every in-store product or every location's price. No scheduler is installed. A failed or incomplete collection leaves the last validated snapshot in place.
+
+After two collections with the same selection scope, compare retained SKUs, listed-price changes, unit changes, and availability without modifying the database:
+
+```bash
+pricefeed compare-snapshots --retailer ab --db .local/prices.db
+```
+
+Pass `--older-id` and `--newer-id` together to compare a particular pair. Price movement excludes products whose price unit or collection context changed.
+
+For bounded second-source inspection, `probe-sklavenitis` reads robots and one explicitly supplied public product URL, then prints SKU, listed price, sale unit, and availability. It does not write to SQLite or serve the result through this API:
+
+```bash
+pricefeed probe-sklavenitis 'https://www.sklavenitis.gr/path/to/product/'
+```
 
 For a retailer-supplied feed, use UTF-8 CSV with `sku,name,price_eur,price_unit,observed_at,source_url` columns. `currency` (EUR) and `available` (`true` or `false`) are optional. Each observation needs a timezone-aware timestamp and a public HTTPS source URL:
 
@@ -70,6 +85,8 @@ Before Kalathi Timon can use this source for consumer price comparisons, the pro
 A [dated full AB versus direct PosoKanei comparison](docs/AB_COMPARISON_2026-12-01.md) records the first full local run and its limits; no raw collected catalogue is committed.
 
 [The PosoKanei source-access review](docs/POSOKANEI_SOURCE_ACCESS_2026-12-01.md) records the published direct-feed and crawling model, what the consumer-facing API exposed during that comparison, and the unresolved reuse terms.
+
+[The second-source feasibility note](docs/SECOND_SOURCE_FEASIBILITY_2026-12-01.md) records a bounded inspection of Sklavenitis and MyMarket public discovery and pricing surfaces. Neither is connected to this API.
 
 Run the offline test suite with:
 

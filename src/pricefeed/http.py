@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 USER_AGENT = "GreekSupermarketPricesAPI/0.1 (+https://github.com/spirosrap/greek-supermarket-prices-api)"
@@ -17,12 +18,28 @@ class SourceUnavailable(RuntimeError):
         self.status = status
 
 
+class _SameOriginRedirect(HTTPRedirectHandler):
+    def __init__(self, origin: str):
+        self.origin = origin
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parsed = urlparse(newurl)
+        if parsed.scheme != "https" or parsed.netloc != self.origin:
+            raise SourceUnavailable("Retailer redirected outside its approved origin")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 class SourceHTTP:
-    def __init__(self, interval: float = 1.0, timeout: float = 20.0):
+    def __init__(self, interval: float = 1.0, timeout: float = 20.0,
+                 allowed_origin: str = "www.ab.gr"):
         if interval < 0.5 or timeout <= 0:
             raise ValueError("A source needs at least 0.5 seconds between requests and a positive timeout")
+        if allowed_origin not in ("www.ab.gr", "www.sklavenitis.gr"):
+            raise ValueError("Unknown retailer origin")
         self.interval = interval
         self.timeout = timeout
+        self.allowed_origin = allowed_origin
+        self.opener = build_opener(_SameOriginRedirect(allowed_origin))
         self.last_request = 0.0
 
     def get(self, url: str, limit: int = 8_000_000) -> bytes:
@@ -43,8 +60,9 @@ class SourceHTTP:
         return result
 
     def _request(self, url: str, data: bytes | None, headers: dict, limit: int) -> bytes:
-        if not url.startswith("https://www.ab.gr/"):
-            raise ValueError("Retailer request outside the approved AB origin")
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or parsed.netloc != self.allowed_origin:
+            raise ValueError("Retailer request outside the approved origin")
         for attempt in range(3):
             remaining = self.interval - (time.monotonic() - self.last_request)
             if remaining > 0:
@@ -52,8 +70,9 @@ class SourceHTTP:
             request = Request(url, data=data, headers={"User-Agent": USER_AGENT, **headers})
             self.last_request = time.monotonic()
             try:
-                with urlopen(request, timeout=self.timeout) as response:
-                    if response.geturl().split("/", 3)[:3] != ["https:", "", "www.ab.gr"]:
+                with self.opener.open(request, timeout=self.timeout) as response:
+                    redirected = urlparse(response.geturl())
+                    if redirected.scheme != "https" or redirected.netloc != self.allowed_origin:
                         raise SourceUnavailable("Retailer redirected outside its approved origin")
                     raw = response.read(limit + 1)
                     if len(raw) > limit:

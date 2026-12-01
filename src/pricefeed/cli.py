@@ -6,13 +6,15 @@ import argparse
 from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import sys
 
 from .ab import collect_ab
 from .api import serve, snapshot_info
 from .feed import import_csv
 from .http import SourceHTTP, SourceUnavailable
-from .storage import latest_all, open_db, publish
+from .sklavenitis import probe_product
+from .storage import compare_snapshots, latest_all, open_db, open_read_db, publish
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -32,6 +34,13 @@ def main(argv: list[str] | None = None) -> int:
     feed.add_argument("--db", type=Path, default=Path(".local/prices.db"))
     status = sub.add_parser("status", help="Show the last validated snapshots")
     status.add_argument("--db", type=Path, default=Path(".local/prices.db"))
+    compare = sub.add_parser("compare-snapshots", help="Compare two validated snapshots for one retailer")
+    compare.add_argument("--retailer", required=True)
+    compare.add_argument("--db", type=Path, default=Path(".local/prices.db"))
+    compare.add_argument("--older-id", type=int)
+    compare.add_argument("--newer-id", type=int)
+    probe = sub.add_parser("probe-sklavenitis", help="Inspect one public product page without saving it")
+    probe.add_argument("url")
     server = sub.add_parser("serve", help="Serve saved snapshots; never contacts a retailer")
     server.add_argument("--db", type=Path, default=Path(".local/prices.db"))
     server.add_argument("--host", default="127.0.0.1")
@@ -62,9 +71,16 @@ def main(argv: list[str] | None = None) -> int:
             with closing(open_db(args.db)) as connection:
                 print(json.dumps([snapshot_info(row) for row in latest_all(connection)],
                                  ensure_ascii=False, indent=2))
+        elif args.command == "compare-snapshots":
+            with closing(open_read_db(args.db)) as connection:
+                result = compare_snapshots(connection, args.retailer, args.older_id, args.newer_id)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        elif args.command == "probe-sklavenitis":
+            result = probe_product(SourceHTTP(allowed_origin="www.sklavenitis.gr"), args.url)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
             serve(args.db, args.host, args.port)
-    except (OSError, SourceUnavailable, ValueError) as exc:
+    except (OSError, SourceUnavailable, ValueError, sqlite3.Error) as exc:
         print(f"pricefeed: {exc}", file=sys.stderr)
         return 1
     return 0
