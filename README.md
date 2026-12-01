@@ -6,6 +6,8 @@ The AB collector reads product IDs from its public sitemap and requests a bounde
 
 The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue independently. No integration or automatic switch is installed.
 
+Retailer snapshots and `/v1/quotes` form this project's own source catalogue. Collection and quote serving do not need PosoKanei IDs or data. PosoKanei captures are optional comparison evidence during migration; their selected product list is not the definition of this catalogue's completeness.
+
 ## Current coverage
 
 | Source | Method | Scope | Status |
@@ -80,6 +82,8 @@ Imported feeds remain marked `feed_unverified` until a coverage agreement and ch
 
 The server binds to localhost by default and opens existing SQLite databases in read-only mode. Its responses include source provenance, observed and published times, coverage mode, selection key, discovered and requested counts, and a 24-hour staleness flag. A missing database returns HTTP 503; it is never created by a read request. Optional `--region-db HUB=DB` values route Sklavenitis reads to the matching saved hub database. When configured, Sklavenitis quotes and history require `region=<hub>`; a missing region returns HTTP 400. `/v1/status` lists those hubs separately as `regional_snapshots`.
 
+Every served quote has a `source_product_id` derived only from its retailer, configured region (if any), and retailer SKU. It stays the same when price or snapshot changes. The value is an opaque `pf1` identifier; for example `pf1:ab:_:10000` or `pf1:sklavenitis:patras:12345`. A SKU is URL-escaped inside the identifier; pass the entire ID URL-encoded as the `id` parameter to `/v1/source-products` for a latest-snapshot lookup. The same SKU in two Sklavenitis hubs gets different source IDs because hub equivalence has not been established. These IDs identify source records, not a verified common product across retailers; retailer SKU reassignment would require an identity review. Consumers can use `/v1/quotes` and `/v1/source-products` without configuring any PosoKanei audit.
+
 For a private shadow service, declare each required main-database scope with `--require-snapshot RETAILER=SELECTION_KEY`. Every configured regional database is required automatically. `GET /readyz` returns HTTP 200 only while all required snapshots exist, have the expected selection key, and were observed within 24 hours. Missing, mismatched, or stale snapshots return HTTP 503 with per-source states; storage errors return HTTP 503 with `storage_unavailable`. Without any declared requirement, it returns 503. This is a snapshot availability check, not a claim that the source is complete, licensed for public reuse, or ready to replace PosoKanei. `GET /healthz` only checks that the process is responding.
 
 ```bash
@@ -88,7 +92,7 @@ pricefeed serve --db .local/ab-full.db --require-snapshot ab=ab:sitemap-all \
 curl -fsS 'http://127.0.0.1:8765/readyz'
 ```
 
-Optional local identity audits let the private API look up a retailer quote by a **confirmed** PosoKanei product ID. Supply an `audit-posokanei` JSON report for each main-database retailer with `--identity-audit RETAILER=JSON`, and a separate report for each configured Sklavenitis hub with `--region-identity-audit HUB=JSON`. The server validates every link against the saved quote, including SKU, name, price, price unit, and source URL. Links are pinned to the audited snapshot; after a new snapshot is published, identity reads return 503 and `/readyz` fails until the audit is rerun and the server restarted. Raw quote reads remain available. Audit JSON and reviewed decision files stay local.
+Optional local identity audits provide a temporary comparison and migration bridge from PosoKanei IDs. Supply an `audit-posokanei` JSON report for each main-database retailer with `--identity-audit RETAILER=JSON`, and a separate report for each configured Sklavenitis hub with `--region-identity-audit HUB=JSON`. The server validates every link against the saved quote, including SKU, name, price, price unit, and source URL. Links are pinned to the audited snapshot; after a new snapshot is published, identity reads return 503 and `/readyz` fails until the audit is rerun and the server restarted. Raw quote reads remain available. Audit JSON and reviewed decision files stay local.
 
 ```bash
 pricefeed serve --db .local/ab-full.db --require-snapshot ab=ab:sitemap-all \
@@ -107,6 +111,7 @@ curl -fsS 'http://127.0.0.1:8765/v1/identity-links?retailer=ab&limit=10'
 | `GET /v1/quotes?retailer=ab&limit=50&cursor=` | Paginated quotes, up to 100 per page |
 | `GET /v1/quotes?retailer=sklavenitis&q=μαρατ%20φραουλ&limit=50&cursor=` | Search one saved retailer snapshot by accent-insensitive title prefixes |
 | `GET /v1/quotes/ab/<sku>` | One product quote |
+| `GET /v1/source-products?id=pf1%3Aab%3A_%3A10000` | One latest saved quote by this API's own source product ID |
 | `GET /v1/quotes?retailer=sklavenitis&region=patras&limit=50` | Quotes from one saved Sklavenitis hub, when configured |
 | `GET /v1/quotes/sklavenitis/<sku>?region=patras` | One quote in a named Sklavenitis hub |
 | `GET /v1/identity-links?retailer=ab&limit=50&cursor=` | Audit-confirmed PosoKanei IDs and latest saved retailer quotes, paginated by ID |
@@ -123,6 +128,7 @@ Optional `q` on `/v1/quotes` searches the selected saved snapshot; it never requ
 ```bash
 curl -fsS 'http://127.0.0.1:8765/v1/status'
 curl -fsS 'http://127.0.0.1:8765/v1/quotes?retailer=ab&limit=10'
+curl -fsS 'http://127.0.0.1:8765/v1/source-products?id=pf1%3Aab%3A_%3A10000'
 curl -fsS 'http://127.0.0.1:8765/v1/quotes?retailer=sklavenitis&q=%CE%BC%CE%B1%CF%81%CE%B1%CF%84%20%CF%86%CF%81%CE%B1%CE%BF%CF%85%CE%BB&limit=10'
 ```
 

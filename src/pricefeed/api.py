@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote as url_quote, unquote, urlparse
 
 from .storage import (get_quote, latest, latest_all, list_quotes, list_snapshots, search_quotes,
                       open_read_db, snapshot_by_id)
@@ -20,6 +20,25 @@ from .text import words
 
 RETAILER = re.compile(r"^[a-z][a-z0-9_-]{1,39}$")
 IDENTITY_LINK = re.compile(r"/v1/identity-links/([a-z][a-z0-9_-]{1,39})/([0-9a-f]{32})")
+
+
+def source_quote(item: dict, region: str | None = None) -> dict:
+    """Give a saved retailer quote its own stable, region-scoped identity."""
+    return {**item, "source_product_id":
+            f"pf1:{item['retailer']}:{region or '_'}:{url_quote(item['sku'], safe='')}"}
+
+
+def parse_source_product_id(value: str) -> tuple[str, str | None, str]:
+    parts = value.split(":", 3)
+    if len(parts) != 4 or parts[0] != "pf1" or not RETAILER.fullmatch(parts[1]):
+        raise ValueError("Invalid source product ID")
+    region = None if parts[2] == "_" else parts[2]
+    if region is not None and region not in HUBS:
+        raise ValueError("Invalid source product region")
+    sku = unquote(parts[3])
+    if not sku or len(sku) > 120 or url_quote(sku, safe="") != parts[3]:
+        raise ValueError("Invalid source product SKU")
+    return parts[1], region, sku
 
 
 def _region_selection_valid(row: sqlite3.Row | None, region: str) -> bool:
@@ -165,12 +184,21 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
                     if len(region_values) != 1 or region_values[0] not in region_dbs:
                         raise ValueError("Invalid region")
                     region = region_values[0]
+                source_id = None
+                if parsed.path == "/v1/source-products":
+                    if region_values is not None or len(params.get("id", [])) != 1:
+                        raise ValueError("Invalid source product query")
+                    source_id = parse_source_product_id(params["id"][0])
+                    if source_id[1] is not None and source_id[1] not in region_dbs:
+                        raise ValueError("Unconfigured source product region")
+                    region = source_id[1]
                 item_match = re.fullmatch(
                     r"/v1/quotes/([a-z][a-z0-9_-]{1,39})/([a-zA-Z0-9_.-]{1,120})",
                     parsed.path)
                 identity_match = IDENTITY_LINK.fullmatch(parsed.path)
                 retailer = (item_match.group(1) if item_match else
                             identity_match.group(1) if identity_match else
+                            source_id[0] if source_id else
                             params.get("retailer", [""])[0] if parsed.path in
                             ("/v1/quotes", "/v1/snapshots", "/v1/identity-links") else None)
                 if retailer == "sklavenitis" and region_dbs and region is None:
@@ -205,6 +233,17 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
                     raise ValueError("Invalid snapshot ID")
                 return int(raw[0]) if raw[0] is not None else None
 
+            if path == "/v1/source-products":
+                retailer, source_region, sku = parse_source_product_id(params["id"][0])
+                snapshot = latest(connection, retailer)
+                item = get_quote(connection, snapshot["id"], sku) if snapshot else None
+                if item is None:
+                    self.respond(404, {"error": "source_product_not_found"})
+                else:
+                    self.respond(200, {"snapshot": info(snapshot),
+                                       "item": source_quote(item, source_region)})
+                return
+
             identity_match = IDENTITY_LINK.fullmatch(path)
             if path == "/v1/identity-links" or identity_match:
                 retailer = (identity_match.group(1) if identity_match else
@@ -237,12 +276,18 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
                             (cursor and not POSOKANEI_ID.fullmatch(cursor))):
                         raise ValueError("Invalid identity page")
                     items, next_cursor = audit.page(limit, cursor)
+                linked_items = []
+                for link in items:
+                    quote = get_quote(connection, snapshot["id"], link["retailer_sku"])
+                    if quote is None:
+                        self.respond(503, {"error": "identity_audit_outdated"})
+                        return
+                    linked_items.append({**link, "quote": source_quote(quote, region)})
                 body = {"snapshot": info(snapshot),
                         "identity_coverage": {"linked_products": len(audit.links),
                                               "baseline_priced_count": audit.baseline_priced_count,
                                               "unresolved_count": audit.unresolved_count},
-                        "items": [{**link, "quote": get_quote(connection, snapshot["id"],
-                                                              link["retailer_sku"])} for link in items]}
+                        "items": linked_items}
                 if not identity_match:
                     body["next_cursor"] = next_cursor
                 self.respond(200, body)
@@ -290,7 +335,8 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
                 else:
                     items, next_cursor = search_quotes(connection, snapshot["id"],
                                                        query_values[0], limit, cursor)
-                body = {"snapshot": info(snapshot), "items": items,
+                body = {"snapshot": info(snapshot),
+                        "items": [source_quote(item, region) for item in items],
                         "next_cursor": next_cursor}
                 if query_values is not None:
                     body["query"] = query_values[0].strip()
@@ -303,7 +349,8 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
                             else latest(connection, match.group(1)))
                 item = get_quote(connection, snapshot["id"], match.group(2)) if snapshot else None
                 if item:
-                    self.respond(200, {"snapshot": info(snapshot), "item": item})
+                    self.respond(200, {"snapshot": info(snapshot),
+                                       "item": source_quote(item, region)})
                 else:
                     self.respond(404, {"error": "quote_not_found"})
                 return

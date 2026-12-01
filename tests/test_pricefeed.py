@@ -24,7 +24,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from pricefeed.ab import Candidate, Quote, collect_ab
-from pricefeed.api import make_handler, serve
+from pricefeed.api import make_handler, parse_source_product_id, serve, source_quote
 from pricefeed.cli import main
 from pricefeed.coverage import _keys, _numbers, _pack_signature, audit_capture, review_queue
 from pricefeed.feed import import_csv
@@ -882,6 +882,19 @@ class StorageTests(unittest.TestCase):
 
 
 class ApiTests(unittest.TestCase):
+    def test_source_product_id_is_independent_of_price_and_posokanei(self):
+        quote_row = {"retailer": "partner", "sku": "A/B:C", "price_cents": 100}
+        original = source_quote(quote_row)
+        changed = source_quote({**quote_row, "price_cents": 200})
+        regional = source_quote(quote_row, "patras")
+        self.assertEqual(original["source_product_id"], "pf1:partner:_:A%2FB%3AC")
+        self.assertEqual(changed["source_product_id"], original["source_product_id"])
+        self.assertEqual(regional["source_product_id"], "pf1:partner:patras:A%2FB%3AC")
+        self.assertEqual(parse_source_product_id(original["source_product_id"]),
+                         ("partner", None, "A/B:C"))
+        with self.assertRaises(ValueError):
+            parse_source_product_id("pf1:partner:_:A/B:C")
+
     def test_identity_links_serve_only_pinned_confirmed_quotes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -928,6 +941,8 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(page["items"][0]["posokanei_id"], first_id)
                 self.assertTrue(page["items"][0]["reviewed"])
                 self.assertEqual(page["items"][0]["quote"]["price_cents"], 100)
+                self.assertEqual(page["items"][0]["quote"]["source_product_id"],
+                                 "pf1:ab:_:10000")
                 self.assertEqual(page["next_cursor"], first_id)
                 with urlopen(base + f"/v1/identity-links?retailer=ab&limit=1&cursor={first_id}") as response:
                     second_page = json.load(response)
@@ -1111,6 +1126,13 @@ class ApiTests(unittest.TestCase):
                         payload = json.load(response)
                     self.assertEqual(payload["snapshot"]["region"], name)
                     self.assertEqual(payload["items"][0]["price_cents"], price)
+                    self.assertEqual(payload["items"][0]["source_product_id"],
+                                     f"pf1:sklavenitis:{name}:12345")
+                    source_id = quote(payload["items"][0]["source_product_id"], safe="")
+                    with urlopen(base + f"/v1/source-products?id={source_id}") as response:
+                        source_product = json.load(response)
+                    self.assertEqual(source_product["item"]["price_cents"], price)
+                    self.assertEqual(source_product["snapshot"]["region"], name)
                     with urlopen(base + f"/v1/quotes/sklavenitis/12345?region={name}&snapshot_id=1") as response:
                         item = json.load(response)
                     self.assertEqual(item["item"]["price_cents"], price)
@@ -1199,6 +1221,10 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(data["snapshot"]["requested_count"], 3)
                 self.assertEqual(len(data["items"]), 2)
                 self.assertEqual(data["items"][0]["price_unit"], "piece")
+                source_id = quote(data["items"][0]["source_product_id"], safe="")
+                with urlopen(base + f"/v1/source-products?id={source_id}") as response:
+                    lookup = json.load(response)
+                self.assertEqual(lookup["item"]["sku"], data["items"][0]["sku"])
                 self.assertEqual(data["next_cursor"], "10001")
                 with urlopen(base + "/v1/quotes?retailer=ab&limit=2&cursor=10001") as response:
                     next_page = json.load(response)
@@ -1240,6 +1266,8 @@ class ApiTests(unittest.TestCase):
                 with urlopen(base + "/v1/quotes/ab/10000") as response:
                     current_quote = json.load(response)
                 self.assertEqual(current_quote["item"]["price_cents"], 999)
+                self.assertEqual(older_quote["item"]["source_product_id"],
+                                 current_quote["item"]["source_product_id"])
                 with self.assertRaises(HTTPError) as invalid:
                     urlopen(base + "/v1/quotes?retailer=ab&snapshot_id=-1")
                 self.assertEqual(invalid.exception.code, 400)
