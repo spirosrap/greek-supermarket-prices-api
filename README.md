@@ -10,7 +10,7 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
-| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Third same-day full local run saved 15,301 priced SKUs with manufacturer; 1,019 of 3,631 priced PosoKanei AB listings linked before the later review batches, 1,663 with 644 additional local reviews, 1,968 unresolved; multi-day freshness and completeness remain unverified |
+| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Third same-day full local run saved 15,301 priced SKUs with manufacturer; 1,019 of 3,631 priced PosoKanei AB listings linked before the later review batches, 1,895 with 876 additional local reviews, 1,736 unresolved; multi-day freshness and completeness remain unverified |
 | Sklavenitis | Public product sitemap, category pages, and public region previews | Explicit full local passes; no production schedule | Five eMarket hubs saved 17,157 distinct priced SKUs in separate local databases; 3,328 of 6,111 PosoKanei priced listings conservatively linked in at least one hub after a focused review, 2,783 unresolved |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
@@ -145,6 +145,8 @@ The [AB repeatability check](docs/AB_REPEATABILITY_2026-12-01.md) compares two f
 [The AB title and package follow-up](docs/AB_TITLE_PACKAGE_REVIEW_2026-12-01.md) records 30 more reviewed links, a rejected origin mismatch, and the remaining 2,124-listing gap.
 
 [The AB high-signal title review](docs/AB_HIGH_SIGNAL_TITLE_REVIEW_2026-12-01.md) records 156 more text-reviewed links, the 1,968-listing identity gap, and the variants kept unresolved.
+
+[The AB identity gap follow-up](docs/AB_IDENTITY_GAP_FOLLOWUP_2026-12-01.md) records 232 further reviewed links, including direct catalogue discoveries and separate price-difference identities, leaving 1,736 priced listings unresolved.
 
 Run the offline test suite with:
 
