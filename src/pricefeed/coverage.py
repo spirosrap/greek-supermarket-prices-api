@@ -217,7 +217,8 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
         lead = next((token for token in baseline_words if len(token) >= 3), None)
         baseline_numbers = sorted(token for token in baseline_words if token.isdigit())
         rare = sorted((token for token in tokens if len(token) >= 4 and
-                       1 <= len(inverted[token]) <= 250), key=lambda token: len(inverted[token]))[:3]
+                       1 <= len(inverted[token]) <= 250),
+                      key=lambda token: (len(inverted[token]), token))[:3]
         candidates: set[str] = set()
         for token in rare:
             candidates.update(inverted[token])
@@ -247,4 +248,6 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
                 == baseline_numbers,
                 "same_price": row["price_cents"] == product["price_cents"],
             })
+    suggestions.sort(key=lambda row: (not row["same_numeric_tokens"], -row["title_score"],
+                                      not row["same_price"], row["posokanei_id"], row["sku"]))
     return suggestions
