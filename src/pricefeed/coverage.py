@@ -24,6 +24,15 @@ SKLAVENITIS_EXTRA_PREFIXES = frozenset({
     "ΤΣΑΤΣΑΡΩΝΑΚΗΣ", "ΠΗΓΕΣ", "ΓΙΩΤΗΣ",
 })
 
+# Aliases observed in the saved AB/PosoKanei captures. These can only add
+# suggestions to the human review queue; they never create identity links.
+AB_REVIEW_BRAND_ALIASES = {
+    "3 αλφα": "3α", "melissa": "μελισσα", "fuzetea": "fuze",
+    "lay s": "lays", "kyknos": "κυκνος", "ifantis": "υφαντης",
+    "kalamata papadimitriou": "παπαδημητριου", "ηβη": "hbh",
+    "boutari": "μπουταρη", "trata": "τρατα",
+}
+
 
 def _keys(value: str) -> tuple[str, str, tuple[str, ...], tuple[str, ...]]:
     words = _words(value)
@@ -311,12 +320,15 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
     packs = {sku: _pack_signature(row["name"]) for sku, row in available.items()}
     inverted: dict[str, set[str]] = defaultdict(set)
     ab_price_pack: dict[tuple[int, tuple], set[str]] = defaultdict(set)
+    ab_price_numbers: dict[tuple[int, tuple[str, ...]], set[str]] = defaultdict(set)
     for sku, tokens in words.items():
         for token in tokens:
             if len(token) >= 4:
                 inverted[token].add(sku)
         if audit["retailer"] == "ab" and packs[sku]:
             ab_price_pack[(available[sku]["price_cents"], packs[sku])].add(sku)
+        if audit["retailer"] == "ab" and numbers[sku]:
+            ab_price_numbers[(available[sku]["price_cents"], numbers[sku])].add(sku)
     suggestions: list[dict] = []
     for product in audit["unresolved"]:
         baseline_words = _words(product["name"])
@@ -392,6 +404,53 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
                     if score >= 0.5:
                         ranked.append((round(score, 4), sku, not lead or lead in words[sku],
                                        "price_pack_title"))
+        if not ranked and audit["retailer"] == "ab" and product.get("brand") and baseline_pack:
+            # A different-script or parent brand can hide an otherwise distinctive
+            # title. Keep these same-price/pack suggestions for human review only.
+            brand_words = _words(product["brand"])
+            if brand_words and baseline_words[:len(brand_words)] == brand_words:
+                remainder = baseline_words[len(brand_words):]
+                remainder_tokens = set(remainder)
+                remainder_title = " ".join(remainder)
+                remainder_numbers = _numbers(remainder_title)
+                brand_key = _keys(product["brand"])[0]
+                expected_manufacturer = AB_REVIEW_BRAND_ALIASES.get(brand_key)
+                candidates = (ab_price_pack.get((product["price_cents"], baseline_pack), set())
+                              if expected_manufacturer else ())
+                for sku in candidates:
+                    if ((product["id"], sku) in rejected or not available[sku]["manufacturer"]
+                            or numbers[sku] != remainder_numbers
+                            or _keys(available[sku]["manufacturer"])[0] != expected_manufacturer):
+                        continue
+                    source_words = _words(available[sku]["name"])
+                    source_tokens = set(source_words)
+                    overlap = len(remainder_tokens & source_tokens) / len(remainder_tokens | source_tokens)
+                    similarity = SequenceMatcher(None, remainder_title, " ".join(source_words)).ratio()
+                    score = round((overlap + similarity) / 2, 4)
+                    if score >= 0.43:
+                        ranked.append((score, sku, not lead or lead in words[sku],
+                                       "brandless_price_pack"))
+        if not ranked and audit["retailer"] == "ab" and product.get("brand") and not baseline_pack:
+            # Count-based products such as tablets or doses have no g/ml pack.
+            # Equal counts and prices may help review, but cannot prove identity.
+            brand_words = _words(product["brand"])
+            if brand_words and baseline_words[:len(brand_words)] == brand_words:
+                remainder = baseline_words[len(brand_words):]
+                remainder_title = " ".join(remainder)
+                remainder_numbers = _numbers(remainder_title)
+                brand_key = _keys(product["brand"])[0]
+                expected_manufacturer = AB_REVIEW_BRAND_ALIASES.get(brand_key, brand_key)
+                for sku in ab_price_numbers.get((product["price_cents"], remainder_numbers), set()):
+                    if (not remainder_numbers or (product["id"], sku) in rejected
+                            or _keys(available[sku]["manufacturer"] or "")[0] != expected_manufacturer):
+                        continue
+                    source_words = _words(available[sku]["name"])
+                    overlap = len(set(remainder) & set(source_words)) / len(set(remainder) | set(source_words))
+                    similarity = SequenceMatcher(None, remainder_title, " ".join(source_words)).ratio()
+                    score = round((overlap + similarity) / 2, 4)
+                    if score >= 0.3:
+                        ranked.append((score, sku, not lead or lead in words[sku],
+                                       "count_price_brand"))
         ranked.sort(key=lambda pair: (
             numbers[pair[1]] != baseline_numbers and not (
                 baseline_pack and packs[pair[1]] == baseline_pack),
