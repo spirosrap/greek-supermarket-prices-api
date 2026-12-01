@@ -436,6 +436,63 @@ class StorageTests(unittest.TestCase):
             self.assertEqual([row["sku"] for row in queue], ["12345"])
             self.assertFalse(queue[0]["lead_token_present"])
 
+    def test_ab_review_queue_surfaces_unique_brand_price_pack_without_linking(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quotes = (Quote("ab", "12345", "Dark Roast Strong Bitter Espresso Beans Classic Arabica Ground 200g", 450, "EUR", "piece",
+                            "https://www.ab.gr/p/12345", NOW, manufacturer="ACME"),
+                      Quote("ab", "12346", "Medium Roast Strong Bitter Espresso Beans Classic Arabica Ground 200g", 499, "EUR", "piece",
+                            "https://www.ab.gr/p/12346", NOW, manufacturer="ACME"))
+            publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                  "storefront_sitemap_unverified", "ab:sitemap-all",
+                                  NOW, 2, 2, quotes))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "ab_vasilopoulos", "products": [
+                {"id": "p1", "name": "ACME Madagascar Vanilla Caramel Decaf Organic Instant Coffee 200g", "brand": "ACME",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 4.50}]},
+            ]}), encoding="utf-8")
+            audit = audit_capture(db, capture, "ab", baseline_retailer="ab_vasilopoulos")
+            self.assertEqual(audit["linked_products"], 0)
+            queue = review_queue(db, audit)
+            self.assertEqual([(row["sku"], row["candidate_strategy"]) for row in queue],
+                             [("12345", "brand_price_pack")])
+
+    def test_ab_brand_price_pack_fallback_requires_unique_candidate(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quotes = tuple(Quote("ab", str(sku), title, 450, "EUR", "piece",
+                                 f"https://www.ab.gr/p/{sku}", NOW, manufacturer="ACME")
+                           for sku, title in ((12345, "Dark Roast Strong Bitter Espresso Beans Classic Arabica Ground 200g"),
+                                              (12346, "Medium Roast Strong Bitter Espresso Beans Classic Arabica Ground 200g")))
+            publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                  "storefront_sitemap_unverified", "ab:sitemap-all",
+                                  NOW, 2, 2, quotes))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "ab_vasilopoulos", "products": [
+                {"id": "p1", "name": "ACME Madagascar Vanilla Caramel Decaf Organic Instant Coffee 200g", "brand": "ACME",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 4.50}]},
+            ]}), encoding="utf-8")
+            audit = audit_capture(db, capture, "ab", baseline_retailer="ab_vasilopoulos")
+            self.assertEqual(review_queue(db, audit), [])
+
+    def test_ab_price_pack_title_fallback_keeps_transliterated_brand_for_review(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quote = Quote("ab", "12345", "Τοματοπολτός Διπλής Συμπύκνωσης 28% 860g",
+                          463, "EUR", "piece", "https://www.ab.gr/p/12345", NOW,
+                          manufacturer="ΚΥΚΝΟΣ")
+            publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                  "storefront_sitemap_unverified", "ab:sitemap-all",
+                                  NOW, 1, 1, (quote,)))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "ab_vasilopoulos", "products": [
+                {"id": "p1", "name": "KYKNOS Ντοματοπολτός Διπλής Συμπύκνωσης 860g",
+                 "brand": "KYKNOS",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 4.63}]},
+            ]}), encoding="utf-8")
+            audit = audit_capture(db, capture, "ab", baseline_retailer="ab_vasilopoulos")
+            self.assertEqual(audit["linked_products"], 0)
+            queue = review_queue(db, audit)
+            self.assertEqual([(row["sku"], row["candidate_strategy"]) for row in queue],
+                             [("12345", "price_pack_title")])
+
     def test_ab_parent_brand_and_source_subbrand_match_exact_or_reordered_title(self):
         with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
             quotes = (Quote("ab", "12345", "Pudding Chocolate 200g", 190, "EUR", "piece",
