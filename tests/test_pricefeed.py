@@ -882,6 +882,77 @@ class StorageTests(unittest.TestCase):
 
 
 class ApiTests(unittest.TestCase):
+    def test_identity_links_serve_only_pinned_confirmed_quotes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db_path, audit_path = root / "prices.db", root / "audit.json"
+            with closing(open_db(db_path)) as db:
+                publish(db, candidate(3))
+            first_id, unresolved_id, second_id = "a" * 32, "b" * 32, "c" * 32
+            report = {
+                "retailer": "ab", "snapshot_id": 1, "snapshot_observed_at": NOW,
+                "retailer_quote_count": 3, "baseline_priced_count": 3,
+                "linked_products": 2, "unresolved_count": 1,
+                "links": [{"posokanei_id": first_id, "retailer_sku": "10000",
+                           "retailer_name": "Item 0", "retailer_price_cents": 100,
+                           "price_unit": "piece",
+                           "source_url": "https://www.ab.gr/el/eshop/example/p/10000",
+                           "method": "reviewed_link", "review_note": "Checked exact product identity"},
+                          {"posokanei_id": second_id, "retailer_sku": "10001",
+                           "retailer_name": "Item 1", "retailer_price_cents": 101,
+                           "price_unit": "piece",
+                           "source_url": "https://www.ab.gr/el/eshop/example/p/10001",
+                           "method": "exact_title"}],
+                "unresolved": [{"id": unresolved_id}],
+            }
+            audit_path.write_text(json.dumps(report), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "saved quote"):
+                report["links"][0]["retailer_price_cents"] = 101
+                audit_path.write_text(json.dumps(report), encoding="utf-8")
+                make_handler(db_path, identity_audits={"ab": audit_path})
+            report["links"][0]["retailer_price_cents"] = 100
+            audit_path.write_text(json.dumps(report), encoding="utf-8")
+            server = ThreadingHTTPServer(
+                ("127.0.0.1", 0), make_handler(db_path,
+                                                 required_snapshots={"ab": "sample:3"},
+                                                 identity_audits={"ab": audit_path}))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+                with urlopen(base + "/v1/identity-links?retailer=ab&limit=1") as response:
+                    page = json.load(response)
+                    self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertEqual(page["identity_coverage"], {
+                    "linked_products": 2, "baseline_priced_count": 3, "unresolved_count": 1})
+                self.assertEqual(page["items"][0]["posokanei_id"], first_id)
+                self.assertTrue(page["items"][0]["reviewed"])
+                self.assertEqual(page["items"][0]["quote"]["price_cents"], 100)
+                self.assertEqual(page["next_cursor"], first_id)
+                with urlopen(base + f"/v1/identity-links?retailer=ab&limit=1&cursor={first_id}") as response:
+                    second_page = json.load(response)
+                self.assertEqual(second_page["items"][0]["posokanei_id"], second_id)
+                self.assertIsNone(second_page["next_cursor"])
+                with urlopen(base + f"/v1/identity-links/ab/{first_id}") as response:
+                    self.assertEqual(json.load(response)["items"][0]["retailer_sku"], "10000")
+                with self.assertRaises(HTTPError) as unresolved:
+                    urlopen(base + f"/v1/identity-links/ab/{unresolved_id}")
+                self.assertEqual(unresolved.exception.code, 404)
+                unresolved.exception.close()
+                with closing(open_db(db_path)) as db:
+                    publish(db, candidate(3))
+                for path in ("/readyz", f"/v1/identity-links/ab/{first_id}"):
+                    with self.assertRaises(HTTPError) as outdated:
+                        urlopen(base + path)
+                    self.assertEqual(outdated.exception.code, 503)
+                    outdated.exception.close()
+                with urlopen(base + "/v1/quotes?retailer=ab&limit=1") as response:
+                    self.assertEqual(response.status, 200)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
     def test_readiness_requires_fresh_expected_snapshots_and_regions(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1002,6 +1073,7 @@ class ApiTests(unittest.TestCase):
             with closing(open_db(main_db)) as db:
                 publish(db, candidate(3))
             regions = {name: root / f"{name}.db" for name in ("attica", "patras")}
+            regional_audits = {}
             for name, price in (("attica", 120), ("patras", 145)):
                 with closing(open_db(regions[name])) as db:
                     quote_row = Quote("sklavenitis", "12345", "Example 100g", price, "EUR", "τεμ.",
@@ -1011,8 +1083,20 @@ class ApiTests(unittest.TestCase):
                                           "https://www.sklavenitis.gr/",
                                           "storefront_categories_unverified", f"sklavenitis:hub:{name}",
                                           NOW, 1, 1, (quote_row,)))
+                audit_path = root / f"{name}-audit.json"
+                audit_path.write_text(json.dumps({
+                    "retailer": "sklavenitis", "snapshot_id": 1,
+                    "snapshot_observed_at": NOW, "retailer_quote_count": 1,
+                    "baseline_priced_count": 1, "linked_products": 1, "unresolved_count": 0,
+                    "links": [{"posokanei_id": "a" * 32, "retailer_sku": "12345",
+                               "retailer_name": "Example 100g", "retailer_price_cents": price,
+                               "price_unit": "τεμ.", "source_url": "https://www.sklavenitis.gr/a/b/",
+                               "method": "exact_title"}], "unresolved": [],
+                }), encoding="utf-8")
+                regional_audits[name] = audit_path
             server = ThreadingHTTPServer(("127.0.0.1", 0),
-                                         make_handler(main_db, regions, "http://localhost:3000"))
+                                         make_handler(main_db, regions, "http://localhost:3000",
+                                                      region_identity_audits=regional_audits))
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
@@ -1033,9 +1117,14 @@ class ApiTests(unittest.TestCase):
                     with urlopen(base + f"/v1/snapshots?retailer=sklavenitis&region={name}") as response:
                         history = json.load(response)
                     self.assertEqual(history["items"][0]["region"], name)
+                    with urlopen(base + f"/v1/identity-links/sklavenitis/{'a' * 32}?region={name}") as response:
+                        linked = json.load(response)
+                    self.assertEqual(linked["items"][0]["quote"]["price_cents"], price)
+                    self.assertFalse(linked["items"][0]["reviewed"])
                 for path, error in (("/v1/quotes?retailer=sklavenitis", "region_required"),
                                     ("/v1/quotes/sklavenitis/12345", "region_required"),
                                     ("/v1/snapshots?retailer=sklavenitis", "region_required"),
+                                    ("/v1/identity-links?retailer=sklavenitis", "region_required"),
                                     ("/v1/quotes?retailer=ab&region=patras", "invalid_query")):
                     with self.assertRaises(HTTPError) as invalid:
                         urlopen(base + path)
