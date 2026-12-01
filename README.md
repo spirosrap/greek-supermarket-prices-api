@@ -69,6 +69,8 @@ Before Kalathi Timon can use this source for consumer price comparisons, the pro
 
 A [dated full AB versus direct PosoKanei comparison](docs/AB_COMPARISON_2026-12-01.md) records the first full local run and its limits; no raw collected catalogue is committed.
 
+[The PosoKanei source-access review](docs/POSOKANEI_SOURCE_ACCESS_2026-12-01.md) records the published direct-feed and crawling model, what the consumer-facing API exposed during that comparison, and the unresolved reuse terms.
+
 Run the offline test suite with:
 
 ```bash

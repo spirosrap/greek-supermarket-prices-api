@@ -10,4 +10,6 @@ Checked 2026-12-01. This is a source-selection record, not a legal determination
 
 Neither retailer is connected. Publicly visible prices alone do not establish permission to collect a complete catalogue and republish it through this API. A feed agreement should specify permitted storage and public API reuse, update frequency, request limits, coverage, and whether product names may be published.
 
+[The PosoKanei source-access review](POSOKANEI_SOURCE_ACCESS_2026-12-01.md) documents the published distinction between direct retailer supply and e-shop collection. Its launch FAQ names AB as a direct supplier, but no current AB feed specification or third-party reuse licence was found.
+
 For a useful independent source, request CSV or JSON with stable retailer SKU and optional GTIN/EAN, product name, listed price and currency, price unit, pack quantity, availability, promotion type and validity, store or delivery-area context, observation time, and source URL. The current CSV importer supports only a subset, so the schema and importer need to be extended before production use of such a feed.
