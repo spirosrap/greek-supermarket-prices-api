@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from pricefeed.ab import Candidate, Quote, collect_ab
 from pricefeed.api import make_handler
-from pricefeed.coverage import audit_capture, review_queue
+from pricefeed.coverage import _keys, _numbers, audit_capture, review_queue
 from pricefeed.feed import import_csv
 from pricefeed.http import SourceHTTP, SourceUnavailable
 from pricefeed.sklavenitis import parse_product
@@ -211,6 +211,15 @@ class AdapterTests(unittest.TestCase):
 
 
 class StorageTests(unittest.TestCase):
+    def test_title_matching_normalizes_multipliers_and_mixed_script_word(self):
+        self.assertEqual(_keys("Μπισκότα 3Χ225g"), _keys("Μπισκότα 3x225g"))
+        self.assertEqual(_keys("Ταμπλέτες Mε Λεβάντα"), _keys("Ταμπλέτες με Λεβάντα"))
+        self.assertNotEqual(_keys("Μπισκότα 3x225g"), _keys("Μπισκότα 3x250g"))
+
+    def test_numeric_review_tokens_include_digits_attached_to_units(self):
+        self.assertEqual(_numbers("Νιφάδες 400g 2x250ml"), ("2", "250", "400"))
+        self.assertNotEqual(_numbers("Νιφάδες 400g"), _numbers("Νιφάδες 380g"))
+
     def test_posokanei_audit_keeps_identity_and_price_checks_separate(self):
         with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
             quotes = (Quote("sklavenitis", "12345", "ΚΟΡΠΗ Φυσικό Μεταλλικό Νερό 1,5lt",
@@ -261,6 +270,16 @@ class StorageTests(unittest.TestCase):
             reviewed = audit_capture(db, capture, "sklavenitis", links_path=links)
             self.assertEqual((reviewed["linked_products"], reviewed["reviewed_link_count"]), (1, 1))
             self.assertEqual(reviewed["unresolved_by_reason"], {"claimed_by_reviewed_link": 1})
+            self.assertEqual(reviewed["links"][0]["review_note"], "Pack verified")
+
+            rejected_file = Path(tmp) / "rejected.csv"
+            rejected_file.write_text("posokanei_id,sku,source_url,decision,note\n"
+                                     "p1,12345,https://www.sklavenitis.gr/a/b/,reject,Wrong variant\n",
+                                     encoding="utf-8")
+            rejected = audit_capture(db, capture, "sklavenitis", links_path=rejected_file)
+            self.assertEqual(rejected["linked_products"], 1)
+            self.assertEqual(rejected["reviewed_rejection_count"], 1)
+            self.assertEqual(rejected["unresolved_by_reason"], {"reviewed_rejection": 1})
 
     def test_posokanei_audit_strips_only_vetted_extra_manufacturer_prefix(self):
         with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
@@ -285,6 +304,12 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(queue[0]["posokanei_id"], "p2")
             self.assertEqual(queue[0]["sku"], "12346")
             self.assertEqual(result["linked_products"], 1)
+            reviews = Path(tmp) / "reviews.csv"
+            reviews.write_text("posokanei_id,sku,source_url,decision,note\n"
+                               "p2,12346,https://www.sklavenitis.gr/a/c/,reject,Not same brand\n",
+                               encoding="utf-8")
+            reviewed = audit_capture(db, capture, "sklavenitis", links_path=reviews)
+            self.assertEqual(review_queue(db, reviewed), [])
 
     def test_comparison_excludes_changed_units_from_price_movement(self):
         with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:

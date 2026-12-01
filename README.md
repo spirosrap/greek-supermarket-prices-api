@@ -11,7 +11,7 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
 | AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Two same-day full local runs matched; multi-day freshness and completeness remain unverified |
-| Sklavenitis | Public product sitemap and category pages | Explicit full local pass; no production schedule | Complete same-day local collector run saved 7,681 priced eMarket SKUs; 2,388 of 6,111 PosoKanei priced listings linked one-to-one, full identity coverage unresolved |
+| Sklavenitis | Public product sitemap and category pages | Explicit full local pass; no production schedule | Complete same-day local collector run saved 7,681 priced eMarket SKUs; 2,413 of 6,111 PosoKanei priced listings linked after title checks and local review, full identity coverage unresolved |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
 AB's own [robots file](https://www.ab.gr/robots.txt) currently permits the sitemap and storefront request used here. The [AB Eshop terms](https://www.ab.gr/termsConditions-shop) describe product and price presentation and AB's rights in its site content. This project stores price facts, product names, source links, and observation times; it does not copy retailer images or descriptions. The collector identifies itself, has a minimum request interval, stops on 403/429, and does not use accounts, rotating proxies, or browser fingerprint spoofing. Source access and reuse conditions need review before expanding collection or publishing a full data feed.
@@ -57,7 +57,7 @@ To audit a saved snapshot against a **separately captured local** PosoKanei base
 pricefeed audit-posokanei /path/to/posokanei-skl.json --retailer sklavenitis --report .local/skl-coverage.json --review-queue .local/skl-review.csv --require-complete
 ```
 
-The command reports one-to-one conservative title/pack links, price agreements, and unresolved identities. Its Sklavenitis matcher also accepts an extra, vetted manufacturer prefix when the remaining title matches exactly. `--review-queue` writes ranked, **unconfirmed** title suggestions for human review, including pack-number and price agreement flags. `--require-complete` exits with code 2 while any baseline identity is unresolved. A manually reviewed link CSV can be supplied with `--links`; it requires `posokanei_id,sku,source_url,note`, and each SKU and baseline ID must be unique. Neither a fuzzy name nor a matching price is automatically accepted as product identity.
+The command reports one-to-one conservative title/pack links, price agreements, and unresolved identities. Its Sklavenitis matcher also accepts an extra, vetted manufacturer prefix when the remaining title matches exactly. It normalizes a pack multiplier written as Greek `Χ` versus Latin `x` and a mixed-script `Mε` word. `--review-queue` writes ranked, **unconfirmed** title suggestions for human review, including pack-number and price agreement flags. `--require-complete` exits with code 2 while any baseline identity is unresolved. A local review CSV can be supplied with `--links`; it requires `posokanei_id,sku,source_url,note` and an optional `decision` (`accept` or `reject`). Accepted pairs need unique baseline IDs and SKUs. Rejected pairs stay out of automatic links and future review queues. Notes are retained in the local audit report. Neither a fuzzy name nor a matching price is automatically accepted as product identity.
 
 For a retailer-supplied feed, use UTF-8 CSV with `sku,name,price_eur,price_unit,observed_at,source_url` columns. `currency` (EUR) and `available` (`true` or `false`) are optional. Each observation needs a timezone-aware timestamp and a public HTTPS source URL:
 
@@ -102,6 +102,8 @@ The [AB repeatability check](docs/AB_REPEATABILITY_2026-12-01.md) compares two f
 [The second-source feasibility note](docs/SECOND_SOURCE_FEASIBILITY_2026-12-01.md) records a bounded inspection of Sklavenitis and MyMarket public discovery and pricing surfaces. MyMarket is not connected to this API.
 
 [The Sklavenitis–PosoKanei cross-check](docs/SKLAVENITIS_POSOKANEI_CROSSCHECK_2026-12-01.md) records the current priced-product baseline, exact-title sample, mutable sitemap counts, and unresolved identity matches. A larger URL count does not establish that every PosoKanei product is covered.
+
+[The Sklavenitis coverage review](docs/SKLAVENITIS_COVERAGE_REVIEW_2026-12-01.md) records the next local identity decisions, a rejected near-match, live checks of price differences, and the remaining gap.
 
 Run the offline test suite with:
 
