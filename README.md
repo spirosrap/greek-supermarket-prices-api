@@ -10,7 +10,7 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
-| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Full mode is unverified for completeness and repeatability |
+| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Two same-day full local runs matched; multi-day freshness and completeness remain unverified |
 | Sklavenitis | One public product page per explicit probe | Diagnostic only; no storage or API publication | Page parser tested on two anonymous product pages; catalogue discovery and reuse unresolved |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
@@ -83,6 +83,8 @@ The importer rejects malformed prices, missing source attribution, duplicate pro
 Before Kalathi Timon can use this source for consumer price comparisons, the project needs multiple independently sourced retailers, stable product matching, verified location and promotion semantics, measured coverage, and a monitored collection schedule. [The promotion plan](docs/PROMOTION.md) gives concrete acceptance gates. Until those gates pass, Kalathi Timon remains on its existing PosoKanei-backed refresh.
 
 A [dated full AB versus direct PosoKanei comparison](docs/AB_COMPARISON_2026-12-01.md) records the first full local run and its limits; no raw collected catalogue is committed.
+
+The [AB repeatability check](docs/AB_REPEATABILITY_2026-12-01.md) compares two full local runs on the same day, including SKU retention, listed prices, and availability.
 
 [The PosoKanei source-access review](docs/POSOKANEI_SOURCE_ACCESS_2026-12-01.md) records the published direct-feed and crawling model, what the consumer-facing API exposed during that comparison, and the unresolved reuse terms.
 
