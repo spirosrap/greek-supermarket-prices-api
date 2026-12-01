@@ -1,0 +1,256 @@
+{
+  "groups": [
+    {
+      "group_id": "pg1_f2e8e7a1df2d4e1999fdbbb02f63c30f",
+      "evidence_note": "Manual saved-metadata review on 2026-12-01: DE CECCO spaghetti No12 500g; unique normalized manufacturer/title and explicit pack in both saved snapshots; source URLs and SKUs checked. Both retailer product pages checked live on 2026-12-01 for own SKU, brand, title, and pack. No shared GTIN was available.",
+      "members": [
+        {
+          "source_product_id": "pf1:ab:_:7083768",
+          "name": "Σπαγγέτι Νο12 500g",
+          "manufacturer": "DE CECCO",
+          "source_url": "https://www.ab.gr/el/eshop/Vasika-typopoiimena-trofima/Zymarika/Makaronia/Spaggeti-No12-500g/p/7083768"
+        },
+        {
+          "source_product_id": "pf1:sklavenitis:attica:5130331",
+          "name": "DE CECCO Σπαγγέτι Νο12 500g",
+          "manufacturer": null,
+          "source_url": "https://www.sklavenitis.gr/trofima-pantopoleioy/zymarika/makaronia/de-cecco-spaghetti-makaronia-spaggeti-n12-500gr-221018/"
+        }
+      ]
+    },
+    {
+      "group_id": "pg1_5b6cd3a445f64bca9c6e12159b4f9fe8",
+      "evidence_note": "Manual saved-metadata review on 2026-12-01: GIOTIS millefeuille mix 532g; unique normalized manufacturer/title and explicit pack in both saved snapshots; source URLs and SKUs checked. Both retailer product pages checked live on 2026-12-01 for own SKU, brand, title, and pack. No shared GTIN was available.",
+      "members": [
+        {
+          "source_product_id": "pf1:ab:_:7065486",
+          "name": "Μείγμα για Μιλφέιγ 532g",
+          "manufacturer": "ΓΙΩΤΗΣ",
+          "source_url": "https://www.ab.gr/el/eshop/Vasika-typopoiimena-trofima/Meigmata-gia-glyka/Meigma-gia-alla-glyka/Meigma-gia-Milfeig-532g/p/7065486"
+        },
+        {
+          "source_product_id": "pf1:sklavenitis:attica:4086682",
+          "name": "ΓΙΩΤΗΣ Μείγμα για Μιλφέιγ 532g",
+          "manufacturer": null,
+          "source_url": "https://www.sklavenitis.gr/trofima-pantopoleioy/meigmata-gia-zele-glyka/meigmata-gia-gluka-tourtes/giotis-meigma-gia-milfeig-532g/"
+        }
+      ]
+    },
+    {
+      "group_id": "pg1_d85462f0f1ce98ad64b1151c72e09bc1",
+      "evidence_note": "Live retailer-page review on 2026-12-01: AB SKU 7063998 and Sklavenitis Attica SKU 1774330 each showed ΜΥΛΟΙ ΑΓΙΟΥ ΓΕΩΡΓΙΟΥ Αλεύρι Ζυμωτό 1kg with pack mass_g:1000:1; current page fields matched saved quote identity. No shared GTIN was available; price was not used as identity evidence.",
+      "members": [
+        {
+          "source_product_id": "pf1:ab:_:7063998",
+          "name": "Αλεύρι Ζυμωτό 1kg",
+          "manufacturer": "ΜΥΛΟΙ ΑΓΙΟΥ ΓΕΩΡΓΙΟΥ",
+          "source_url": "https://www.ab.gr/el/eshop/Vasika-typopoiimena-trofima/Aleyri-Simigdali/Skliro-Malako-aleyri/Aleyri-Zymoto-1kg/p/7063998"
+        },
+        {
+          "source_product_id": "pf1:sklavenitis:attica:1774330",
+          "name": "ΜΥΛΟΙ ΑΓΙΟΥ ΓΕΩΡΓΙΟΥ Αλεύρι Ζυμωτό 1kg",
+          "manufacturer": null,
+          "source_url": "https://www.sklavenitis.gr/trofima-pantopoleioy/aleyria-simigdalia/eidika-aleyria-meigmata/muloi-agiou-georgiou-aleuri-zumoto-1kg/"
+        }
+      ]
+    },
+    {
+      "group_id": "pg1_990680fa1f0a822860752b3a733d9b8e",
+      "evidence_note": "Live retailer-page review on 2026-12-01: AB SKU 7067463 and Sklavenitis Attica SKU 4177200 each showed LACTA Σοκολάτα Γάλακτος 200g with pack mass_g:200:1; current page fields matched saved quote identity. No shared GTIN was available; price was not used as identity evidence.",
+      "members": [
+        {
+          "source_product_id": "pf1:ab:_:7067463",
+          "name": "Σοκολάτα Γάλακτος 200g",
+          "manufacturer": "LACTA",
+          "source_url": "https://www.ab.gr/el/eshop/Proino-snacking-and-rofimata/Sokolates/Sokolates-Galaktos/Sokolata-Galaktos-200g/p/7067463"
+        },
+        {
+          "source_product_id": "pf1:sklavenitis:attica:4177200",
+          "name": "LACTA Σοκολάτα Γάλακτος 200g",
+          "manufacturer": null,
+          "source_url": "https://www.sklavenitis.gr/mpiskota-sokolates-zacharodi/sokolates-gofretes/sokolates-galaktos-leykes/-4177200/"
+        }
+      ]
+    },
+    {
+      "group_id": "pg1_3863d14689c6ab01c9c731483f4e6a26",
+      "evidence_note": "Live retailer-page review on 2026-12-01: AB SKU 7067464 and Sklavenitis Attica SKU 4176780 each showed LACTA Σοκολάτα Γάλακτος 85g with pack mass_g:85:1; current page fields matched saved quote identity. No shared GTIN was available; price was not used as identity evidence.",
+      "members": [
+        {
+          "source_product_id": "pf1:ab:_:7067464",
+          "name": "Σοκολάτα Γάλακτος 85g",
+          "manufacturer": "LACTA",
+          "source_url": "https://www.ab.gr/el/eshop/Proino-snacking-and-rofimata/Sokolates/Sokolates-Galaktos/Sokolata-Galaktos-85g/p/7067464"
+        },
+        {
+          "source_product_id": "pf1:sklavenitis:attica:4176780",
+          "name": "LACTA Σοκολάτα Γάλακτος 85g",
+          "manufacturer": null,
+          "source_url": "https://www.sklavenitis.gr/mpiskota-sokolates-zacharodi/sokolates-gofretes/sokolates-galaktos-leykes/lacta-sokolata-galaktos-85gr-221591/"
+        }
+      ]
+    },
+    {
+      "group_id": "pg1_44d8d440f2e173a3f351989264dd8f4e",
+      "evidence_note": "Live retailer-page review on 2026-12-01: AB SKU 7067910 and Sklavenitis Attica SKU 4177390 each showed ΠΑΥΛΙΔΗΣ Σοκολάτα Υγείας 100g with pack mass_g:100:1; current page fields matched saved quote identity. No shared GTIN was available; price was not used as identity evidence.",
+      "members": [
+        {
+          "source_product_id": "pf1:ab:_:7067910",
+          "name": "Σοκολάτα Υγείας 100g",
+          "manufacturer": "ΠΑΥΛΙΔΗΣ",
+          "source_url": "https://www.ab.gr/el/eshop/Proino-snacking-and-rofimata/Sokolates/Sokolates-Ygeias/Sokolata-Ygeias-100g/p/7067910"
+        },
+        {
+          "source_product_id": "pf1:sklavenitis:attica:4177390",
+          "name": "ΠΑΥΛΙΔΗΣ Σοκολάτα Υγείας 100g",
+          "manufacturer": null,
+          "source_url": "https://www.sklavenitis.gr/mpiskota-sokolates-zacharodi/sokolates-gofretes/sokolates-ygeias/paulidis-sokolata-ugeias-100gr-4177390/"
+        }
+      ]
+    },
+    {
+      "group_id": "pg1_ffe18ec6cc4522e5365c7ca3f39056d2",
+      "evidence_note": "Live retailer-page review on 2026-12-01: AB SKU 7068518 and Sklavenitis Attica SKU 4087078 each showed ΓΙΩΤΗΣ Μείγμα για Λουκουμάδες 255g with pack mass_g:255:1; current page fields matched saved quote identity. No shared GTIN was available; price was not used as identity evidence.",
+      "members": [
+        {
+          "source_product_id": "pf1:ab:_:7068518",
+          "name": "Μείγμα για Λουκουμάδες 255g",
+          "manufacturer": "ΓΙΩΤΗΣ",
+          "source_url": "https://www.ab.gr/el/eshop/Vasika-typopoiimena-trofima/Meigmata-gia-glyka/Meigma-gia-alla-glyka/Meigma-gia-Loykoymades-255g/p/7068518"
+        },
+        {
+          "source_product_id": "pf1:sklavenitis:attica:4087078",
+          "name": "ΓΙΩΤΗΣ Μείγμα για Λουκουμάδες 255g",
+          "manufacturer": null,
+          "source_url": "https://www.sklavenitis.gr/trofima-pantopoleioy/meigmata-gia-zele-glyka/meigmata-gia-loukoumades/giotis-meigma-gia-loukoumades-255gr/"
+        }
+      ]
+    },
+    {
+      "group_id": "pg1_927031822302477f3fc81d50a26abd64",
+      "evidence_note": "Live retailer-page review on 2026-12-01: AB SKU 7070970 and Sklavenitis Attica SKU 6822662 each showed ΜΥΛΟΙ ΑΓΙΟΥ ΓΕΩΡΓΙΟΥ Αλεύρι Καλαμποκιού 500g with pack mass_g:500:1; current page fields matched saved quote identity. No shared GTIN was available; price was not used as identity evidence.",
+      "members": [
+        {
+          "source_product_id": "pf1:ab:_:7070970",
+          "name": "Αλεύρι Καλαμποκιού 500g",
+          "manufacturer": "ΜΥΛΟΙ ΑΓΙΟΥ ΓΕΩΡΓΙΟΥ",
+          "source_url": "https://www.ab.gr/el/eshop/Vasika-typopoiimena-trofima/Aleyri-Simigdali/Eidika-aleyra/Aleyri-Kalampokioy-500g/p/7070970"
+        },
+        {
+          "source_product_id": "pf1:sklavenitis:attica:6822662",
+          "name": "ΜΥΛΟΙ ΑΓΙΟΥ ΓΕΩΡΓΙΟΥ Αλεύρι Καλαμποκιού 500g",
+          "manufacturer": null,
+          "source_url": "https://www.sklavenitis.gr/trofima-pantopoleioy/aleyria-simigdalia/eidika-aleyria-meigmata/muloi-agiou-georgiou-kalampokaleuro-500gr-221137/"
+        }
+      ]
+    },
+    {
+      "group_id": "pg1_7f028b93d6b80eb32a95104a93fff7db",
+      "evidence_note": "Live retailer-page review on 2026-12-01: AB SKU 7071286 and Sklavenitis Attica SKU 1287189 each showed ΤΖΙΦΡΗΣ Ρυζόγαλο Χωρίς Γλουτένη 180g with pack mass_g:180:1; current page fields matched saved quote identity. No shared GTIN was available; price was not used as identity evidence.",
+      "members": [
+        {
+          "source_product_id": "pf1:ab:_:7071286",
+          "name": "Ρυζόγαλο Χωρίς Γλουτένη 180g",
+          "manufacturer": "ΤΖΙΦΡΗΣ",
+          "source_url": "https://www.ab.gr/el/eshop/Galaktokomika-Fytika-Rofimata-and-Eidi-Psygeioy/Kremes-Glykismata/Kremes-and-Ryzogalo/Ryzogalo-Choris-Gloyteni-180g/p/7071286"
+        },
+        {
+          "source_product_id": "pf1:sklavenitis:attica:1287189",
+          "name": "ΤΖΙΦΡΗΣ Ρυζόγαλο Χωρίς γλουτένη 180g",
+          "manufacturer": null,
+          "source_url": "https://www.sklavenitis.gr/giaoyrtia-kremes-galaktos-epidorpia-psygeioy/ryzogala-kremes-poytiges-alla-glyka-psygeiou/ryzogala/tzifris-ruzogalo-horis-glouteni-180gr-1287189/"
+        }
+      ]
+    },
+    {
+      "group_id": "pg1_d3b9d337f1383d14acc628d8aa5e922f",
+      "evidence_note": "Live retailer-page review on 2026-12-01: AB SKU 7073308 and Sklavenitis Attica SKU 8504870 each showed KANAKI Φρέσκο Φύλλο Κρούστας 450g with pack mass_g:450:1; current page fields matched saved quote identity. No shared GTIN was available; price was not used as identity evidence.",
+      "members": [
+        {
+          "source_product_id": "pf1:ab:_:7073308",
+          "name": "Φρέσκο Φύλλο Κρούστας 450g",
+          "manufacturer": "KANAKI",
+          "source_url": "https://www.ab.gr/el/eshop/Galaktokomika-Fytika-Rofimata-and-Eidi-Psygeioy/Freskes-zymes-Fylla-Magia/Fresko-Fyllo-Kroystas-450g/p/7073308"
+        },
+        {
+          "source_product_id": "pf1:sklavenitis:attica:8504870",
+          "name": "KANAKI Φρέσκο Φύλλο Κρούστας 450g",
+          "manufacturer": null,
+          "source_url": "https://www.sklavenitis.gr/ayga-voytyra-margarines-nopes-zymes-zomoi-psygeioy/zymes-nopes-magia-nopi/fylla-nopa/kanaki-fresko-fullo-kroustas-450gr-220732/"
+        }
+      ]
+    },
+    {
+      "group_id": "pg1_467a21bac0dade9f9e8fec2bcc107b6c",
+      "evidence_note": "Live retailer-page review on 2026-12-01: AB SKU 7076659 and Sklavenitis Attica SKU 2398113 each showed ΟΛΥΜΠΟΣ Γιαούρτι Στραγγιστό 2% 1kg with pack mass_g:1000:1; current page fields matched saved quote identity. No shared GTIN was available; price was not used as identity evidence.",
+      "members": [
+        {
+          "source_product_id": "pf1:ab:_:7076659",
+          "name": "Γιαούρτι Στραγγιστό 2% 1kg",
+          "manufacturer": "ΟΛΥΜΠΟΣ",
+          "source_url": "https://www.ab.gr/el/eshop/Galaktokomika-Fytika-Rofimata-and-Eidi-Psygeioy/Giaoyrtia/Leyka-giaoyrtia/Giaoyrti-Straggisto-2-1kg/p/7076659"
+        },
+        {
+          "source_product_id": "pf1:sklavenitis:attica:2398113",
+          "name": "ΟΛΥΜΠΟΣ Γιαούρτι Στραγγιστό 2% 1kg",
+          "manufacturer": null,
+          "source_url": "https://www.sklavenitis.gr/giaoyrtia-kremes-galaktos-epidorpia-psygeioy/giaoyrtia/giaoyrtia-agelados-straggista/olumpos-giaourti-straggisto-2-1kg-225171/"
+        }
+      ]
+    },
+    {
+      "group_id": "pg1_08f868cc96938c6dac0847614aa3f808",
+      "evidence_note": "Live retailer-page review on 2026-12-01: AB SKU 7078460 and Sklavenitis Attica SKU 1515396 each showed BECEL PRO ACTIV Ρόφημα Γιαουρτιού Φράουλα 4x75g with pack mass_g:75:4; current page fields matched saved quote identity. No shared GTIN was available; price was not used as identity evidence.",
+      "members": [
+        {
+          "source_product_id": "pf1:ab:_:7078460",
+          "name": "Ρόφημα Γιαουρτιού Φράουλα 4x75g",
+          "manufacturer": "BECEL PRO ACTIV",
+          "source_url": "https://www.ab.gr/el/eshop/Galaktokomika-Fytika-Rofimata-and-Eidi-Psygeioy/Giaoyrtia/Rofimata-Giaoyrtioy/Rofima-Giaoyrtioy-Fraoyla-4x75g/p/7078460"
+        },
+        {
+          "source_product_id": "pf1:sklavenitis:attica:1515396",
+          "name": "BECEL Pro Activ Ρόφημα Γιαουρτιού Φράουλα 4x75g",
+          "manufacturer": null,
+          "source_url": "https://www.sklavenitis.gr/galata-rofimata-chymoi-psygeioy/galata-psygeioy/proteinoucha-leitourgika-rofimata-galaktos/becel-pro-activ-rofima-giaourtiou-fraoula-4x75gr-1515396/"
+        }
+      ]
+    },
+    {
+      "group_id": "pg1_691a8e8897b892700033967e70d8938f",
+      "evidence_note": "Live retailer-page review on 2026-12-01: AB SKU 7079172 and Sklavenitis Attica SKU 2136182 each showed ΓΙΩΤΗΣ Κρέμα Καραμελέ 4x100g with pack mass_g:100:4; current page fields matched saved quote identity. No shared GTIN was available; price was not used as identity evidence.",
+      "members": [
+        {
+          "source_product_id": "pf1:ab:_:7079172",
+          "name": "Κρέμα Καραμελέ 4x100g",
+          "manufacturer": "ΓΙΩΤΗΣ",
+          "source_url": "https://www.ab.gr/el/eshop/Galaktokomika-Fytika-Rofimata-and-Eidi-Psygeioy/Kremes-Glykismata/Kremes-and-Ryzogalo/Krema-Karamele-4x100g/p/7079172"
+        },
+        {
+          "source_product_id": "pf1:sklavenitis:attica:2136182",
+          "name": "ΓΙΩΤΗΣ Κρέμα Καραμελέ 4x100g",
+          "manufacturer": null,
+          "source_url": "https://www.sklavenitis.gr/giaoyrtia-kremes-galaktos-epidorpia-psygeioy/ryzogala-kremes-poytiges-alla-glyka-psygeiou/krema-karamele-alla-glyka-psygeiou/giotis-krema-karamele-4x100gr-227873/"
+        }
+      ]
+    },
+    {
+      "group_id": "pg1_cdcb59218ab97ddfefe73ead3f706c6c",
+      "evidence_note": "Live retailer-page review on 2026-12-01: AB SKU 7082674 and Sklavenitis Attica SKU 5317466 each showed ΟΛΥΜΠΟΣ Φυσικός Χυμός Μήλο Πορτοκάλι Καρότο 1lt with pack volume_ml:1000:1; current page fields matched saved quote identity. No shared GTIN was available; price was not used as identity evidence.",
+      "members": [
+        {
+          "source_product_id": "pf1:ab:_:7082674",
+          "name": "Φυσικός Χυμός Μήλο Πορτοκάλι Καρότο 1lt",
+          "manufacturer": "ΟΛΥΜΠΟΣ",
+          "source_url": "https://www.ab.gr/el/eshop/Galaktokomika-Fytika-Rofimata-and-Eidi-Psygeioy/Chymoi-psygeioy/Fysikos-Chymos-Milo-Portokali-Karoto-1lt/p/7082674"
+        },
+        {
+          "source_product_id": "pf1:sklavenitis:attica:5317466",
+          "name": "ΟΛΥΜΠΟΣ Φυσικός Χυμός Μήλο Πορτοκάλι Καρότο 1lt",
+          "manufacturer": null,
+          "source_url": "https://www.sklavenitis.gr/galata-rofimata-chymoi-psygeioy/chymoi-tsai-psygeioy/chymoi-psygeioy-anamiktoi/olumpos-fusikos-humos-karoto-mlo-portokali-1lt-224301/"
+        }
+      ]
+    }
+  ]
+}
