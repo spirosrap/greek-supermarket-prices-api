@@ -7,7 +7,7 @@ The new source runs beside Kalathi Timon. It must not replace the existing PosoK
 1. Confirm AB access and reuse conditions for a complete price feed. Prefer a direct retailer feed if available. Map location, availability, promotions, package quantity, and unit price explicitly.
 2. Add at least one independently sourced second retailer. Each adapter needs its own provenance, request budget, quality gates, and failure record. Stop on access denials or rate limits.
 3. Add GTIN/EAN matching where a retailer supplies it. Keep retailer SKU and unmatched products; never merge products solely by similar names.
-4. Store immutable daily observations and expose history without treating an old price as current. Add an explicit freshness target per source.
+4. Schedule daily collection, record validation failures, and measure the 24-hour freshness target per source. Published snapshots and historical reads are implemented; successful manual runs alone do not satisfy this gate.
 5. Run a shadow comparison against the current Kalathi Timon catalogue without changing its source. Investigate large price and coverage differences rather than silently accepting them.
 
 ## Gates before consumer use

@@ -42,14 +42,16 @@ Imported feeds remain marked `feed_unverified` until a coverage agreement and ch
 
 ## Read API
 
-The server binds to localhost by default. Its responses include source provenance, observed and published times, coverage mode, discovered and requested counts, and a 48-hour staleness flag.
+The server binds to localhost by default and opens an existing SQLite database in read-only mode. Its responses include source provenance, observed and published times, coverage mode, discovered and requested counts, and a 24-hour staleness flag. A missing database returns HTTP 503; it is never created by a read request.
 
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /healthz` | Process health |
 | `GET /v1/status` | Latest validated snapshot per retailer |
+| `GET /v1/snapshots?retailer=ab&limit=50&before_id=` | Newest-first snapshot history, up to 100 per page |
 | `GET /v1/quotes?retailer=ab&limit=50&cursor=` | Paginated quotes, up to 100 per page |
 | `GET /v1/quotes/ab/<sku>` | One product quote |
+Add `snapshot_id=<id>` to either quotes endpoint to read a past snapshot. The ID must belong to the requested retailer. History pagination returns `next_before_id`; `null` ends the list. Historical quotes retain their original observation time and can be stale.
 
 `price_cents` is the retailer's listed price in integer EUR cents **for `price_unit`** (for example, piece or kilo). It is not a normalized per-kg or per-litre price. `available: false` means the storefront reported the product unavailable even if it supplied a price. A `next_cursor` of `null` ends pagination. Every response includes `Access-Control-Allow-Origin: *`; the write operations are CLI-only.
 
@@ -60,7 +62,7 @@ curl -fsS 'http://127.0.0.1:8765/v1/quotes?retailer=ab&limit=10'
 
 ## Validation and promotion
 
-The importer rejects malformed prices, missing source attribution, duplicate product IDs, partial storefront responses, and a candidate whose quote count falls more than 10% below the last snapshot for that retailer. Publication is one SQLite transaction. The read API keeps serving the previous snapshot after a failed import and marks data older than 48 hours stale.
+The importer rejects malformed prices, missing source attribution, duplicate product IDs, partial storefront responses, and a candidate whose quote count falls more than 10% below the last snapshot for that retailer. For a repeated selection key it also requires 95% of the previous product IDs to remain. A changed selection key starts a new coverage baseline and needs review before consumer use. Publication is one SQLite transaction; every published snapshot remains available for historical reads. The read API keeps serving the previous snapshot after a failed import and marks data older than 24 hours stale.
 
 Before Kalathi Timon can use this source for consumer price comparisons, the project needs multiple independently sourced retailers, stable product matching, verified location and promotion semantics, measured coverage, and a monitored collection schedule. [The promotion plan](docs/PROMOTION.md) gives concrete acceptance gates. Until those gates pass, Kalathi Timon remains on its existing PosoKanei-backed refresh.
 
