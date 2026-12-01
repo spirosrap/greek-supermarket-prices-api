@@ -20,7 +20,9 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     collect = sub.add_parser("collect-ab", help="Collect a bounded sample directly from AB's storefront")
     collect.add_argument("--db", type=Path, default=Path(".local/prices.db"))
-    collect.add_argument("--max-products", type=int, default=24)
+    collection_size = collect.add_mutually_exclusive_group()
+    collection_size.add_argument("--max-products", type=int, default=24)
+    collection_size.add_argument("--full", action="store_true", help="Collect every product in AB's public sitemap")
     collect.add_argument("--batch-size", type=int, default=12)
     collect.add_argument("--interval", type=float, default=1.0)
     feed = sub.add_parser("import-feed", help="Import an independently supplied retailer CSV")
@@ -37,8 +39,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "collect-ab":
-            candidate = collect_ab(SourceHTTP(interval=args.interval), args.max_products,
-                                   args.batch_size)
+            def progress(done: int, total: int) -> None:
+                if args.full and (done == total or done % 500 == 0):
+                    print(f"AB products requested: {done}/{total}", file=sys.stderr, flush=True)
+
+            candidate = collect_ab(SourceHTTP(interval=args.interval),
+                                   None if args.full else args.max_products,
+                                   args.batch_size, progress)
             with closing(open_db(args.db)) as connection:
                 snapshot_id = publish(connection, candidate)
                 receipt = snapshot_info(connection.execute(

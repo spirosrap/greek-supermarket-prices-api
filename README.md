@@ -2,7 +2,7 @@
 
 An independent, source-attributed Greek supermarket price service. This repository is a **pilot**, not a complete supermarket catalogue or a replacement for [Kalathi Timon](https://kalathitimon.com/).
 
-The first collector reads AB Vasilopoulos product IDs from its public sitemap and requests a bounded sample of prices from the public storefront endpoint used by its site. A second command imports a retailer-provided CSV feed when one is available. Validated observations go into a local SQLite database. The read API serves only that database; requests to this API never contact a retailer.
+The first collector reads AB Vasilopoulos product IDs from its public sitemap and requests a bounded sample or a complete sitemap pass of prices from the public storefront endpoint used by its site. A second command imports a retailer-provided CSV feed when one is available. Validated observations go into a local SQLite database. The read API serves only that database; requests to this API never contact a retailer.
 
 The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue independently. No integration or automatic switch is installed.
 
@@ -10,7 +10,7 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
-| AB Vasilopoulos | Public product sitemap and storefront request | Bounded sample, 24 products by default | Pilot adapter with a live smoke test |
+| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Full mode is unverified for completeness and repeatability |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
 AB's own [robots file](https://www.ab.gr/robots.txt) currently permits the sitemap and storefront request used here. The [AB Eshop terms](https://www.ab.gr/termsConditions-shop) describe product and price presentation and AB's rights in its site content. This project stores price facts, product names, source links, and observation times; it does not copy retailer images or descriptions. The collector identifies itself, has a minimum request interval, stops on 403/429, and does not use accounts, rotating proxies, or browser fingerprint spoofing. Source access and reuse conditions need review before expanding collection or publishing a full data feed.
@@ -26,11 +26,12 @@ python3.12 -m venv .venv
 . .venv/bin/activate
 python -m pip install -e .
 pricefeed collect-ab --max-products 24 --batch-size 12
+    pricefeed collect-ab --full --batch-size 25
 pricefeed status
 pricefeed serve --host 127.0.0.1 --port 8765
 ```
 
-`collect-ab` is an explicit one-shot operation. It makes five requests for the default sample: robots, sitemap index, sitemap, and two product batches. It accepts at most 200 products and batches of at most 25. No scheduler is installed. A failed or incomplete collection leaves the last validated snapshot in place.
+`collect-ab` is an explicit one-shot operation. It makes five requests for the default sample: robots, sitemap index, sitemap, and two product batches. Sample mode accepts at most 200 products. `--full` requests every product ID in the current sitemap (with a 25,000-ID safety limit). Both modes batch at most 25 products, wait at least half a second between source requests, and stop on access denials or rate limits. Full mode is marked `storefront_sitemap_unverified`; a sitemap listing is not proof of every in-store product or every location's price. No scheduler is installed. A failed or incomplete collection leaves the last validated snapshot in place.
 
 For a retailer-supplied feed, use UTF-8 CSV with `sku,name,price_eur,price_unit,observed_at,source_url` columns. `currency` (EUR) and `available` (`true` or `false`) are optional. Each observation needs a timezone-aware timestamp and a public HTTPS source URL:
 
@@ -65,6 +66,8 @@ curl -fsS 'http://127.0.0.1:8765/v1/quotes?retailer=ab&limit=10'
 The importer rejects malformed prices, missing source attribution, duplicate product IDs, partial storefront responses, and a candidate whose quote count falls more than 10% below the last snapshot for that retailer. For a repeated selection key it also requires 95% of the previous product IDs to remain. A changed selection key starts a new coverage baseline and needs review before consumer use. Publication is one SQLite transaction; every published snapshot remains available for historical reads. The read API keeps serving the previous snapshot after a failed import and marks data older than 24 hours stale.
 
 Before Kalathi Timon can use this source for consumer price comparisons, the project needs multiple independently sourced retailers, stable product matching, verified location and promotion semantics, measured coverage, and a monitored collection schedule. [The promotion plan](docs/PROMOTION.md) gives concrete acceptance gates. Until those gates pass, Kalathi Timon remains on its existing PosoKanei-backed refresh.
+
+A [dated full AB versus direct PosoKanei comparison](docs/AB_COMPARISON_2026-12-01.md) records the first full local run and its limits; no raw collected catalogue is committed.
 
 Run the offline test suite with:
 

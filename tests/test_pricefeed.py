@@ -69,6 +69,12 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual([(q.name, q.price_cents, q.price_unit, q.available) for q in result.quotes],
                          [("Γάλα", 120, "Κομμάτι", True), ("Τυρί", 245, "Κιλό", False)])
 
+    def test_full_ab_mode_requests_every_sitemap_product(self):
+        result = collect_ab(FakeAB(), max_products=None, batch_size=2)
+        self.assertEqual(result.scope, "storefront_sitemap_unverified")
+        self.assertEqual(result.selection_key, "ab:sitemap-all")
+        self.assertEqual(result.requested_count, result.discovered_count)
+
     def test_missing_priced_rows_rejects_candidate(self):
         class Incomplete(FakeAB):
             def post_json(self, url, payload, operation, limit=0):

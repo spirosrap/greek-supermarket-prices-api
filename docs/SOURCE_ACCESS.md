@@ -4,6 +4,7 @@ Checked 2026-12-01. This is a source-selection record, not a legal determination
 
 | Candidate | Published source condition | Decision for this pilot |
 | --- | --- | --- |
+| AB Vasilopoulos | Its [general terms](https://www.ab.gr/el/termsConditions) restrict copying and reuse of site content beyond stated site uses. The [e-shop terms](https://www.ab.gr/termsConditions-shop) incorporate the general terms and note that product availability and prices can vary by location and time. | Treat full collection as a local coverage experiment. Review reuse rights or seek a feed agreement before publishing a full public price feed. |
 | Sklavenitis eMarket | [Site terms](https://www.sklavenitis.gr/oroi-hrisis/) say collection, storage, copying, and transfer of e-shop content or data require prior written consent. | Seek a direct feed and written reuse terms before building an adapter. |
 | Masoutis e-shop | [E-shop terms](https://scanandshopapp.masoutis.gr/Info/Home/eshopterms) describe personal use and require prior written permission for reproduction or publication of site content. | Seek a direct feed and written reuse terms before building an adapter. |
 
