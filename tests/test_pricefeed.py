@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from contextlib import closing
+from contextlib import redirect_stderr
 from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from gzip import compress
 from html import escape
 from http.server import ThreadingHTTPServer
 import json
+import io
 from pathlib import Path
 import sqlite3
 import sys
@@ -16,11 +18,13 @@ import unittest
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import urlopen
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from pricefeed.ab import Candidate, Quote, collect_ab
 from pricefeed.api import make_handler
+from pricefeed.cli import main
 from pricefeed.coverage import _keys, _numbers, audit_capture, review_queue
 from pricefeed.feed import import_csv
 from pricefeed.http import SourceHTTP, SourceUnavailable
@@ -176,11 +180,62 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(listing.listed_skus, ("1342866white",))
         self.assertEqual(listing.quotes[0].price_cents, 120)
 
+    def test_sklavenitis_listing_decodes_nested_html_entity_in_product_link(self):
+        page = skl_card("1599479", "Μ&#179; ΣΤΟΝ ΚΥΒΟ Ερυθρός Οίνος 750ml",
+                        "/kava/krasia/m&#179;-ston-kuvo-eruthros-oinos-750ml-1599479/",
+                        "9,30", "τεμ.", 9.30).encode()
+        quote = parse_listing_page(page, "https://www.sklavenitis.gr/kava/", NOW).quotes[0]
+        self.assertEqual(quote.name, "Μ³ ΣΤΟΝ ΚΥΒΟ Ερυθρός Οίνος 750ml")
+        self.assertIn("m%C2%B3-ston-kuvo", quote.source_url)
+        for href in ("https://example.com/kava/x/", "/kava/x/#fragment"):
+            bad = skl_card("1599479", "Wine", href, "9,30", "τεμ.", 9.30).encode()
+            with self.assertRaisesRegex(SourceUnavailable, "product URL changed shape"):
+                parse_listing_page(bad, "https://www.sklavenitis.gr/kava/", NOW)
+
     def test_sklavenitis_categories_reject_missing_or_conflicting_products(self):
         with self.assertRaisesRegex(SourceUnavailable, "missed 1 sitemap URLs"):
             collect_sklavenitis(FakeSklavenitis(missing=True))
         with self.assertRaisesRegex(SourceUnavailable, "disagree for a SKU"):
             collect_sklavenitis(FakeSklavenitis(conflict=True))
+
+    def test_sklavenitis_public_hub_has_its_own_selection_and_quote_context(self):
+        class Regional(FakeSklavenitis):
+            def get(self, url, limit=0):
+                root = "https://www.sklavenitis.gr"
+                if url == root + "/":
+                    return (b'<a data-plugin-previewhub="{&quot;hubID&quot;:7,'
+                            b'&quot;url&quot;:&quot;/ajax/Atcom.Sites.Yoda.Components.HubInfo.PreviewHubCatalogue/&quot;}">'
+                            b'Thessaloniki</a>')
+                if url == root + "/katigories/":
+                    return (b'<p class="mainNav__subtitle">\xce\x98\xce\xb5\xcf\x83\xcf\x83\xce\xb1\xce\xbb\xce\xbf\xce\xbd\xce\xaf\xce\xba\xce\xb7\xcf\x82</p>'
+                            b'<div class="categories_item"><a href="/foods/cat/">Foods</a></div>')
+                if url == root + "/foods/":
+                    return (skl_card("8078495", "Regional berries", "/foods/cat/berries-8078495/",
+                                     "2,50", "τεμ.", 2.50)
+                            + '<span class="current-page">1 από τα 1 προϊόντα</span>').encode()
+                return super().get(url, limit)
+
+            def post_empty(self, url, headers, limit=0):
+                self.asserted_url = url
+                self.asserted_headers = headers
+                return b'{"url":"/katigories/"}'
+
+        source = Regional()
+        result = collect_sklavenitis(source, hub="thessaloniki")
+        self.assertEqual((result.source_ref, result.discovered_count, result.requested_count, result.selection_key,
+                          result.quotes[0].context, result.quotes[0].sku),
+                         ("https://www.sklavenitis.gr/katigories/", None, 1,
+                          "sklavenitis:hub:thessaloniki", "sklavenitis_hub_7", "8078495"))
+        self.assertIn("hubID=7", source.asserted_url)
+        self.assertEqual(source.asserted_headers["X-UserFlow-New"], "true")
+
+    def test_sklavenitis_listing_reads_thousands_separator_in_page_total(self):
+        page = (skl_card("12345", "Sample", "/foods/cat/sample-12345/", "1,20", "τεμ.", 1.20)
+                + '<span class="current-page">2.400 από τα 2.625 προϊόντα</span>'
+                + '<section class="pagination go-next" data-pg="101"></section>')
+        listing = parse_listing_page(page.encode(), "https://www.sklavenitis.gr/foods/", NOW)
+        self.assertEqual((listing.displayed_count, listing.total_count, listing.next_page),
+                         (2400, 2625, 101))
 
     def test_ab_sitemap_batch_and_unavailable_flag(self):
         source = FakeAB()
@@ -224,6 +279,23 @@ class AdapterTests(unittest.TestCase):
 
 
 class StorageTests(unittest.TestCase):
+    def test_sklavenitis_cli_rejects_mixed_hub_before_source_requests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "prices.db"
+            quote_row = Quote("sklavenitis", "12345", "Sample", 120, "EUR", "τεμ.",
+                              "https://www.sklavenitis.gr/foods/cat/sample-12345/", NOW,
+                              context="sklavenitis_hub_14")
+            with closing(open_db(path)) as db:
+                publish(db, Candidate("sklavenitis", "retailer_storefront",
+                                      "https://www.sklavenitis.gr/katigories/",
+                                      "storefront_categories_unverified", "sklavenitis:hub:patras",
+                                      NOW, None, 1, (quote_row,)))
+            with patch("pricefeed.cli.collect_sklavenitis") as collector, redirect_stderr(io.StringIO()):
+                code = main(["collect-sklavenitis", "--full", "--hub", "thessaloniki",
+                             "--db", str(path)])
+            self.assertEqual(code, 1)
+            collector.assert_not_called()
+
     def test_title_matching_normalizes_multipliers_and_mixed_script_word(self):
         self.assertEqual(_keys("Μπισκότα 3Χ225g"), _keys("Μπισκότα 3x225g"))
         self.assertEqual(_keys("Ταμπλέτες Mε Λεβάντα"), _keys("Ταμπλέτες με Λεβάντα"))
@@ -398,6 +470,7 @@ class ApiTests(unittest.TestCase):
                 base = f"http://127.0.0.1:{server.server_port}/v1/quotes?retailer=sklavenitis"
                 with urlopen(base + "&q=" + quote("μαρατ φραουλ") + "&limit=1") as response:
                     first = json.load(response)
+                self.assertEqual(first["snapshot"]["selection_key"], "sklavenitis:all-top-categories")
                 self.assertEqual([x["sku"] for x in first["items"]], ["10001"])
                 self.assertEqual(first["next_cursor"], "10001")
                 with urlopen(base + "&q=" + quote("ΜΑΡΑΤ ΦΡΑΟΥΛ") + "&limit=1&cursor=10001") as response:

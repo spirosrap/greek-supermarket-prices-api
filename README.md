@@ -11,12 +11,12 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
 | AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Two same-day full local runs matched; multi-day freshness and completeness remain unverified |
-| Sklavenitis | Public product sitemap and category pages | Explicit full local pass; no production schedule | Complete same-day local collector run saved 7,681 priced eMarket SKUs; 2,413 of 6,111 PosoKanei priced listings linked after title checks and local review, full identity coverage unresolved |
+| Sklavenitis | Public product sitemap, category pages, and public region previews | Explicit full local passes; no production schedule | Five eMarket hubs saved 17,157 distinct priced SKUs in separate local databases; 3,321 of 6,111 PosoKanei priced listings conservatively linked in at least one hub, 2,790 unresolved |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
 AB's own [robots file](https://www.ab.gr/robots.txt) currently permits the sitemap and storefront request used here. The [AB Eshop terms](https://www.ab.gr/termsConditions-shop) describe product and price presentation and AB's rights in its site content. This project stores price facts, product names, source links, and observation times; it does not copy retailer images or descriptions. The collector identifies itself, has a minimum request interval, stops on 403/429, and does not use accounts, rotating proxies, or browser fingerprint spoofing. Source access and reuse conditions need review before expanding collection or publishing a full data feed.
 
-Prices are the anonymous storefront result, without a chosen delivery postcode. Availability is recorded separately. A listed price may not apply to a particular store, location, promotion, or time of purchase. The snapshot `coverage_mode` describes collection scope, not verified retailer completeness.
+Prices are the anonymous storefront result, without a chosen delivery postcode; regional Sklavenitis diagnostics explicitly select a public eMarket hub. Availability is recorded separately. A listed price may not apply to a particular store, location, promotion, or time of purchase. The snapshot `coverage_mode` describes collection scope, not verified retailer completeness.
 
 ## Run locally
 
@@ -29,6 +29,7 @@ python -m pip install -e .
 pricefeed collect-ab --max-products 24 --batch-size 12
 pricefeed collect-ab --full --batch-size 25
 pricefeed collect-sklavenitis --full
+pricefeed collect-sklavenitis --full --hub thessaloniki --db .local/skl-thessaloniki.db
 pricefeed status
 pricefeed serve --host 127.0.0.1 --port 8765
 ```
@@ -51,6 +52,8 @@ pricefeed probe-sklavenitis 'https://www.sklavenitis.gr/path/to/product/'
 
 `collect-sklavenitis --full` is an explicit one-shot operation. It reads product sitemap URLs, then every page of the listed top-level categories with at least one second between requests. It uses the visible sale price and unit, deduplicates identical repeated SKUs, rejects conflicting duplicates or missing sitemap URLs, and publishes only after the complete candidate passes validation. Its snapshot is marked `storefront_categories_unverified`; a category pass does not prove every store or delivery-area price. No PosoKanei data is used to produce this snapshot. [The collector note](docs/SKLAVENITIS_COLLECTOR.md) explains the checks and limits.
 
+`--hub` explicitly selects one of the storefront's public region previews: `attica`, `thessaloniki`, `patras`, `larissa`, or `ioannina`. It uses that region's category menu and preserves the hub in each quote's `context` and the snapshot's `selection_key`. The regional category pass does not use the product sitemap as a coverage gate, so `discovered_count` is `null`. Use a separate database for each region; the CLI rejects switching an existing Sklavenitis database to a different hub. The read API currently serves one latest snapshot per retailer and does not combine regions or choose a delivery location. Regional captures are local coverage diagnostics, not a location-aware replacement feed.
+
 To audit a saved snapshot against a **separately captured local** PosoKanei baseline, without adding government data to this API:
 
 ```bash
@@ -69,7 +72,7 @@ Imported feeds remain marked `feed_unverified` until a coverage agreement and ch
 
 ## Read API
 
-The server binds to localhost by default and opens an existing SQLite database in read-only mode. Its responses include source provenance, observed and published times, coverage mode, discovered and requested counts, and a 24-hour staleness flag. A missing database returns HTTP 503; it is never created by a read request.
+The server binds to localhost by default and opens an existing SQLite database in read-only mode. Its responses include source provenance, observed and published times, coverage mode, selection key, discovered and requested counts, and a 24-hour staleness flag. A missing database returns HTTP 503; it is never created by a read request.
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -110,6 +113,8 @@ The [AB repeatability check](docs/AB_REPEATABILITY_2026-12-01.md) compares two f
 [The Sklavenitis coverage review](docs/SKLAVENITIS_COVERAGE_REVIEW_2026-12-01.md) records the next local identity decisions, a rejected near-match, live checks of price differences, and the remaining gap.
 
 [The identifier and search follow-up](docs/IDENTIFIER_AND_SEARCH_2026-12-01.md) records the bounded product-page inspection and the new local title-search endpoint.
+
+[The Sklavenitis regional coverage check](docs/SKLAVENITIS_REGIONAL_COVERAGE_2026-12-01.md) records the public hub-selection path, distinct regional catalogues, and the per-hub PosoKanei identity audit.
 
 Run the offline test suite with:
 
