@@ -2,7 +2,7 @@
 
 An independent, source-attributed Greek supermarket price service. This repository is a **pilot**, not a complete supermarket catalogue or a replacement for [Kalathi Timon](https://kalathitimon.com/).
 
-The first collector reads AB Vasilopoulos product IDs from its public sitemap and requests a bounded sample or a complete sitemap pass of prices from the public storefront endpoint used by its site. A second command imports a retailer-provided CSV feed when one is available. Validated observations go into a local SQLite database. The read API serves only that database; requests to this API never contact a retailer.
+The AB collector reads product IDs from its public sitemap and requests a bounded sample or a complete sitemap pass of prices from the storefront endpoint used by its site. The Sklavenitis collector reads its public product sitemap and paginated category pages in one explicit full pass. A separate command imports a retailer-provided CSV feed when one is available. Validated observations go into a local SQLite database. The read API serves only that database; requests to this API never contact a retailer.
 
 The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue independently. No integration or automatic switch is installed.
 
@@ -10,12 +10,13 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
-| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Full mode is unverified for completeness and repeatability |
+| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Two same-day full local runs matched; multi-day freshness and completeness remain unverified |
+| Sklavenitis | Public product sitemap and category pages | Explicit full local pass; no production schedule | Complete same-day local collector run saved 7,681 priced eMarket SKUs; 2,388 of 6,111 PosoKanei priced listings linked one-to-one, full identity coverage unresolved |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
 AB's own [robots file](https://www.ab.gr/robots.txt) currently permits the sitemap and storefront request used here. The [AB Eshop terms](https://www.ab.gr/termsConditions-shop) describe product and price presentation and AB's rights in its site content. This project stores price facts, product names, source links, and observation times; it does not copy retailer images or descriptions. The collector identifies itself, has a minimum request interval, stops on 403/429, and does not use accounts, rotating proxies, or browser fingerprint spoofing. Source access and reuse conditions need review before expanding collection or publishing a full data feed.
 
-Prices are the anonymous storefront result, without a chosen delivery postcode. Availability is recorded separately. A listed price may not apply to a particular store, location, promotion, or time of purchase. `coverage_mode` remains `pilot_sample` or `feed_unverified`; neither means full retailer coverage.
+Prices are the anonymous storefront result, without a chosen delivery postcode. Availability is recorded separately. A listed price may not apply to a particular store, location, promotion, or time of purchase. The snapshot `coverage_mode` describes collection scope, not verified retailer completeness.
 
 ## Run locally
 
@@ -26,12 +27,37 @@ python3.12 -m venv .venv
 . .venv/bin/activate
 python -m pip install -e .
 pricefeed collect-ab --max-products 24 --batch-size 12
-    pricefeed collect-ab --full --batch-size 25
+pricefeed collect-ab --full --batch-size 25
+pricefeed collect-sklavenitis --full
 pricefeed status
 pricefeed serve --host 127.0.0.1 --port 8765
 ```
 
 `collect-ab` is an explicit one-shot operation. It makes five requests for the default sample: robots, sitemap index, sitemap, and two product batches. Sample mode accepts at most 200 products. `--full` requests every product ID in the current sitemap (with a 25,000-ID safety limit). Both modes batch at most 25 products, wait at least half a second between source requests, and stop on access denials or rate limits. Full mode is marked `storefront_sitemap_unverified`; a sitemap listing is not proof of every in-store product or every location's price. No scheduler is installed. A failed or incomplete collection leaves the last validated snapshot in place.
+
+After two collections with the same selection scope, compare retained SKUs, listed-price changes, unit changes, and availability without modifying the database:
+
+```bash
+pricefeed compare-snapshots --retailer ab --db .local/prices.db
+```
+
+Pass `--older-id` and `--newer-id` together to compare a particular pair. Price movement excludes products whose price unit or collection context changed.
+
+For bounded second-source inspection, `probe-sklavenitis` reads robots and one explicitly supplied public product URL, then prints SKU, the visible sale price and unit when present, a separate analytics price, selection step, and availability. A weighed product's analytics price can represent an estimated initial quantity rather than its per-kilo price; an unavailable page may expose only the analytics price. The diagnostic does not write to SQLite or serve the result through this API:
+
+```bash
+pricefeed probe-sklavenitis 'https://www.sklavenitis.gr/path/to/product/'
+```
+
+`collect-sklavenitis --full` is an explicit one-shot operation. It reads product sitemap URLs, then every page of the listed top-level categories with at least one second between requests. It uses the visible sale price and unit, deduplicates identical repeated SKUs, rejects conflicting duplicates or missing sitemap URLs, and publishes only after the complete candidate passes validation. Its snapshot is marked `storefront_categories_unverified`; a category pass does not prove every store or delivery-area price. No PosoKanei data is used to produce this snapshot. [The collector note](docs/SKLAVENITIS_COLLECTOR.md) explains the checks and limits.
+
+To audit a saved snapshot against a **separately captured local** PosoKanei baseline, without adding government data to this API:
+
+```bash
+pricefeed audit-posokanei /path/to/posokanei-skl.json --retailer sklavenitis --report .local/skl-coverage.json --review-queue .local/skl-review.csv --require-complete
+```
+
+The command reports one-to-one conservative title/pack links, price agreements, and unresolved identities. Its Sklavenitis matcher also accepts an extra, vetted manufacturer prefix when the remaining title matches exactly. `--review-queue` writes ranked, **unconfirmed** title suggestions for human review, including pack-number and price agreement flags. `--require-complete` exits with code 2 while any baseline identity is unresolved. A manually reviewed link CSV can be supplied with `--links`; it requires `posokanei_id,sku,source_url,note`, and each SKU and baseline ID must be unique. Neither a fuzzy name nor a matching price is automatically accepted as product identity.
 
 For a retailer-supplied feed, use UTF-8 CSV with `sku,name,price_eur,price_unit,observed_at,source_url` columns. `currency` (EUR) and `available` (`true` or `false`) are optional. Each observation needs a timezone-aware timestamp and a public HTTPS source URL:
 
@@ -69,7 +95,13 @@ Before Kalathi Timon can use this source for consumer price comparisons, the pro
 
 A [dated full AB versus direct PosoKanei comparison](docs/AB_COMPARISON_2026-12-01.md) records the first full local run and its limits; no raw collected catalogue is committed.
 
+The [AB repeatability check](docs/AB_REPEATABILITY_2026-12-01.md) compares two full local runs on the same day, including SKU retention, listed prices, and availability.
+
 [The PosoKanei source-access review](docs/POSOKANEI_SOURCE_ACCESS_2026-12-01.md) records the published direct-feed and crawling model, what the consumer-facing API exposed during that comparison, and the unresolved reuse terms.
+
+[The second-source feasibility note](docs/SECOND_SOURCE_FEASIBILITY_2026-12-01.md) records a bounded inspection of Sklavenitis and MyMarket public discovery and pricing surfaces. MyMarket is not connected to this API.
+
+[The Sklavenitis–PosoKanei cross-check](docs/SKLAVENITIS_POSOKANEI_CROSSCHECK_2026-12-01.md) records the current priced-product baseline, exact-title sample, mutable sitemap counts, and unresolved identity matches. A larger URL count does not establish that every PosoKanei product is covered.
 
 Run the offline test suite with:
 

@@ -132,6 +132,64 @@ def list_snapshots(connection: sqlite3.Connection, retailer: str, limit: int,
     return rows[:limit], next_before_id
 
 
+def compare_snapshots(connection: sqlite3.Connection, retailer: str,
+                      older_id: int | None = None, newer_id: int | None = None) -> dict:
+    """Compare product identity, listed prices, and availability for one source scope."""
+    if (older_id is None) != (newer_id is None):
+        raise ValueError("Provide both snapshot IDs or neither")
+    if older_id is None:
+        snapshots = connection.execute(
+            "SELECT * FROM snapshots WHERE retailer=? ORDER BY id DESC LIMIT 2", (retailer,)
+        ).fetchall()
+        if len(snapshots) != 2:
+            raise ValueError("Two snapshots are required for comparison")
+        newer, older = snapshots
+    else:
+        older = snapshot_by_id(connection, retailer, older_id)
+        newer = snapshot_by_id(connection, retailer, newer_id)
+        if not older or not newer or older["id"] >= newer["id"]:
+            raise ValueError("Snapshot IDs must belong to this retailer and be in chronological order")
+    if older["selection_key"] != newer["selection_key"]:
+        raise ValueError("Snapshots have different collection scopes")
+
+    def quotes(snapshot_id: int) -> dict[str, sqlite3.Row]:
+        return {row["sku"]: row for row in connection.execute(
+            "SELECT sku,price_cents,price_unit,available,context FROM quotes WHERE snapshot_id=?",
+            (snapshot_id,),
+        )}
+
+    before, after = quotes(older["id"]), quotes(newer["id"])
+    common = before.keys() & after.keys()
+    comparable = {sku for sku in common if before[sku]["price_unit"] == after[sku]["price_unit"]
+                  and before[sku]["context"] == after[sku]["context"]}
+    increased = sum(after[sku]["price_cents"] > before[sku]["price_cents"] for sku in comparable)
+    decreased = sum(after[sku]["price_cents"] < before[sku]["price_cents"] for sku in comparable)
+    return {
+        "retailer": retailer,
+        "selection_key": older["selection_key"],
+        "older_snapshot_id": older["id"],
+        "newer_snapshot_id": newer["id"],
+        "older_observed_at": older["observed_at"],
+        "newer_observed_at": newer["observed_at"],
+        "older_quote_count": len(before),
+        "newer_quote_count": len(after),
+        "retained_skus": len(common),
+        "removed_skus": len(before.keys() - after.keys()),
+        "added_skus": len(after.keys() - before.keys()),
+        "retention_percent": round(100 * len(common) / len(before), 2),
+        "price_comparable_skus": len(comparable),
+        "price_increased": increased,
+        "price_decreased": decreased,
+        "price_unchanged": len(comparable) - increased - decreased,
+        "price_unit_changed": sum(before[sku]["price_unit"] != after[sku]["price_unit"]
+                                  for sku in common),
+        "context_changed": sum(before[sku]["context"] != after[sku]["context"]
+                               for sku in common),
+        "availability_changed": sum(before[sku]["available"] != after[sku]["available"]
+                                    for sku in common),
+    }
+
+
 def quote_to_dict(row: sqlite3.Row) -> dict:
     item = {key: row[key] for key in ("retailer", "sku", "name", "price_cents", "currency", "price_unit",
                                       "source_url", "observed_at", "context")}

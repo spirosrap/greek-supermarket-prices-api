@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import csv
 from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import sys
 
 from .ab import collect_ab
 from .api import serve, snapshot_info
+from .coverage import audit_capture, review_queue
 from .feed import import_csv
 from .http import SourceHTTP, SourceUnavailable
-from .storage import latest_all, open_db, publish
+from .sklavenitis import probe_product
+from .sklavenitis_catalog import collect_sklavenitis
+from .storage import compare_snapshots, latest_all, open_db, open_read_db, publish
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -25,6 +30,12 @@ def main(argv: list[str] | None = None) -> int:
     collection_size.add_argument("--full", action="store_true", help="Collect every product in AB's public sitemap")
     collect.add_argument("--batch-size", type=int, default=12)
     collect.add_argument("--interval", type=float, default=1.0)
+    skl_collect = sub.add_parser("collect-sklavenitis", help="Collect a full anonymous eMarket category pass")
+    skl_collect.add_argument("--full", action="store_true", required=True,
+                             help="Explicitly request all products in the current category listing")
+    skl_collect.add_argument("--db", type=Path, default=Path(".local/prices.db"))
+    skl_collect.add_argument("--interval", type=float, default=1.0)
+    skl_collect.add_argument("--timeout", type=float, default=90.0)
     feed = sub.add_parser("import-feed", help="Import an independently supplied retailer CSV")
     feed.add_argument("file", type=Path)
     feed.add_argument("--retailer", required=True)
@@ -32,6 +43,22 @@ def main(argv: list[str] | None = None) -> int:
     feed.add_argument("--db", type=Path, default=Path(".local/prices.db"))
     status = sub.add_parser("status", help="Show the last validated snapshots")
     status.add_argument("--db", type=Path, default=Path(".local/prices.db"))
+    compare = sub.add_parser("compare-snapshots", help="Compare two validated snapshots for one retailer")
+    compare.add_argument("--retailer", required=True)
+    compare.add_argument("--db", type=Path, default=Path(".local/prices.db"))
+    compare.add_argument("--older-id", type=int)
+    compare.add_argument("--newer-id", type=int)
+    audit = sub.add_parser("audit-posokanei", help="Compare a local baseline capture with a saved retailer snapshot")
+    audit.add_argument("capture", type=Path)
+    audit.add_argument("--retailer", default="sklavenitis")
+    audit.add_argument("--db", type=Path, default=Path(".local/prices.db"))
+    audit.add_argument("--snapshot-id", type=int)
+    audit.add_argument("--links", type=Path, help="CSV of manually verified PosoKanei ID to retailer SKU links")
+    audit.add_argument("--report", type=Path, help="Write full local link and review details as JSON")
+    audit.add_argument("--review-queue", type=Path, help="Write ranked, unconfirmed title suggestions as CSV")
+    audit.add_argument("--require-complete", action="store_true", help="Exit with code 2 if any identities are unresolved")
+    probe = sub.add_parser("probe-sklavenitis", help="Inspect one public product page without saving it")
+    probe.add_argument("url")
     server = sub.add_parser("serve", help="Serve saved snapshots; never contacts a retailer")
     server.add_argument("--db", type=Path, default=Path(".local/prices.db"))
     server.add_argument("--host", default="127.0.0.1")
@@ -51,6 +78,22 @@ def main(argv: list[str] | None = None) -> int:
                 receipt = snapshot_info(connection.execute(
                     "SELECT * FROM snapshots WHERE id=?", (snapshot_id,)).fetchone())
             print(json.dumps(receipt, ensure_ascii=False, indent=2))
+        elif args.command == "collect-sklavenitis":
+            if args.interval < 1:
+                raise ValueError("Sklavenitis collection requires at least one second between requests")
+
+            def skl_progress(done: int, total: int, category: str) -> None:
+                print(f"Sklavenitis categories: {done}/{total} ({category})",
+                      file=sys.stderr, flush=True)
+
+            candidate = collect_sklavenitis(
+                SourceHTTP(interval=args.interval, timeout=args.timeout,
+                           allowed_origin="www.sklavenitis.gr"), skl_progress)
+            with closing(open_db(args.db)) as connection:
+                snapshot_id = publish(connection, candidate)
+                receipt = snapshot_info(connection.execute(
+                    "SELECT * FROM snapshots WHERE id=?", (snapshot_id,)).fetchone())
+            print(json.dumps(receipt, ensure_ascii=False, indent=2))
         elif args.command == "import-feed":
             candidate = import_csv(args.file, args.retailer, args.minimum_rows)
             with closing(open_db(args.db)) as connection:
@@ -62,9 +105,37 @@ def main(argv: list[str] | None = None) -> int:
             with closing(open_db(args.db)) as connection:
                 print(json.dumps([snapshot_info(row) for row in latest_all(connection)],
                                  ensure_ascii=False, indent=2))
+        elif args.command == "compare-snapshots":
+            with closing(open_read_db(args.db)) as connection:
+                result = compare_snapshots(connection, args.retailer, args.older_id, args.newer_id)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        elif args.command == "audit-posokanei":
+            with closing(open_read_db(args.db)) as connection:
+                result = audit_capture(connection, args.capture, args.retailer,
+                                       args.snapshot_id, args.links)
+                queue = review_queue(connection, result) if args.review_queue else None
+            if args.report:
+                args.report.parent.mkdir(parents=True, exist_ok=True)
+                args.report.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            if queue is not None:
+                args.review_queue.parent.mkdir(parents=True, exist_ok=True)
+                with args.review_queue.open("w", encoding="utf-8", newline="") as handle:
+                    columns = ("posokanei_id", "posokanei_name", "posokanei_price_cents", "sku",
+                               "retailer_name", "retailer_price_cents", "source_url",
+                               "title_score", "same_numeric_tokens", "same_price")
+                    writer = csv.DictWriter(handle, fieldnames=columns)
+                    writer.writeheader()
+                    writer.writerows(queue)
+            summary = {key: value for key, value in result.items() if key not in ("links", "unresolved")}
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+            if args.require_complete and not result["baseline_identity_gate_passed"]:
+                return 2
+        elif args.command == "probe-sklavenitis":
+            result = probe_product(SourceHTTP(allowed_origin="www.sklavenitis.gr"), args.url)
+            print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
             serve(args.db, args.host, args.port)
-    except (OSError, SourceUnavailable, ValueError) as exc:
+    except (OSError, SourceUnavailable, ValueError, sqlite3.Error) as exc:
         print(f"pricefeed: {exc}", file=sys.stderr)
         return 1
     return 0

@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from gzip import compress
+from html import escape
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -19,9 +20,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from pricefeed.ab import Candidate, Quote, collect_ab
 from pricefeed.api import make_handler
+from pricefeed.coverage import audit_capture, review_queue
 from pricefeed.feed import import_csv
 from pricefeed.http import SourceHTTP, SourceUnavailable
-from pricefeed.storage import latest, list_quotes, open_db, publish
+from pricefeed.sklavenitis import parse_product
+from pricefeed.sklavenitis_catalog import collect_sklavenitis, parse_listing_page
+from pricefeed.storage import compare_snapshots, latest, list_quotes, open_db, publish
 
 
 NOW = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -59,7 +63,112 @@ class FakeAB:
         ]}}}
 
 
+def skl_card(sku: str, name: str, path: str, displayed: str, unit: str,
+             analytics: float, *, available: bool = True, data_price: str | None = None) -> str:
+    product = {"sku": sku, "unitDisplay": "γρ." if unit == "κιλό" else unit,
+               "step": 1300 if unit == "κιλό" else 1, "notBuyable": not available,
+               "stock": {"available": 10 if available else 0}}
+    event = {"Call": {"event": "view_item_list", "ecommerce": {"items": [
+        {"item_id": sku, "item_name": name, "price": analytics}]}}}
+    return (f'<div data-plugin-product="{escape(json.dumps(product))}" '
+            f'data-plugin-analyticsimpressions="{escape(json.dumps(event))}">'
+            f'<h4 class="product__title"><a href="{path}">{name}</a></h4>'
+            f'<div class="main-price"><div class="price" data-price="{data_price or displayed}">'
+            f'{displayed} €<span>/{unit}</span></div></div></div>')
+
+
+class FakeSklavenitis:
+    def __init__(self, *, missing: bool = False, conflict: bool = False):
+        self.missing = missing
+        self.conflict = conflict
+
+    def get(self, url: str, limit: int = 0) -> bytes:
+        root = "https://www.sklavenitis.gr"
+        if url.endswith("/robots.txt"):
+            return b"User-agent: *\nAllow: /\n"
+        if url.endswith("/sitemap/Products/sitemap_index.xml"):
+            return (f'<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                    f'<sitemap><loc>{root}/sitemap/Products/1.xml</loc></sitemap></sitemapindex>').encode()
+        if url.endswith("/sitemap/Products/1.xml"):
+            paths = ["/foods/cat/a-12345/", "/foods/cat/b-12346/", "/drinks/cat/c-12347/"]
+            return ('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                    + ''.join(f'<url><loc>{root}{path}</loc></url>' for path in paths)
+                    + '</urlset>').encode()
+        if url == root + "/foods/":
+            return (skl_card("12345", "Banana", "/foods/cat/a-12345/", "1,88", "κιλό", 2.44)
+                    + ('' if self.missing else '<section class="pagination go-next" data-pg="2"></section>')).encode()
+        if url == root + "/foods/?pg=2":
+            return (skl_card("12345", "Banana", "/foods/cat/a-12345/",
+                             "1,89" if self.conflict else "1,88", "κιλό", 2.44)
+                    + skl_card("12346", "Honey", "/foods/cat/b-12346/", "8,60", "τεμ.", 8.60)).encode()
+        if url == root + "/drinks/":
+            return skl_card("12347", "Milk", "/drinks/cat/c-12347/", "1,86", "συσκ.",
+                            1.86, data_price="1,55").encode()
+        raise AssertionError(url)
+
+
 class AdapterTests(unittest.TestCase):
+    def test_sklavenitis_probe_reads_product_event_and_stock(self):
+        product = {"sku": "1645325", "unitDisplay": "τεμ.", "notBuyable": True,
+                   "stock": {"available": 0}}
+        event = {"event": "view_item", "ecommerce": {"currency": "EUR", "items": [
+            {"item_id": "1645325", "item_name": "Γιαούρτι 240g", "price": 1.68}]}}
+        html = (f'<div data-plugin-product="{escape(json.dumps(product))}"></div>'
+                f'<script>window.dataLayer.push({json.dumps(event)});</script>').encode()
+        quote = parse_product(html, "https://www.sklavenitis.gr/example/", NOW)
+        self.assertEqual((quote["sku"], quote["price_cents"], quote["price_unit"],
+                          quote["analytics_price_cents"], quote["available"]),
+                         ("1645325", None, None, 168, False))
+        banana = {"sku": "1168271", "unitDisplay": "γρ.", "step": 1300,
+                  "notBuyable": False, "stock": {"available": 31200}}
+        banana_event = {"event": "view_item", "ecommerce": {"currency": "EUR", "items": [
+            {"item_id": "1168271", "item_name": "Μπανάνες", "price": 2.44}]}}
+        banana_html = (f'<div data-plugin-product="{escape(json.dumps(banana))}"></div>'
+                       '<div class="main-price"><div class="price" data-price="1,88">'
+                       '1,88 €<span>/κιλό</span></div></div>'
+                       f'<script>window.dataLayer.push({json.dumps(banana_event)});</script>').encode()
+        banana_quote = parse_product(banana_html, "https://www.sklavenitis.gr/example/", NOW)
+        self.assertEqual((banana_quote["price_cents"], banana_quote["price_unit"],
+                          banana_quote["analytics_price_cents"], banana_quote["selection_step"],
+                          banana_quote["selection_unit"], banana_quote["available"]),
+                         (188, "κιλό", 244, 1300, "γρ.", True))
+        discounted = banana_html.replace(
+            'data-price="1,88">1,88 €<span>/κιλό'.encode(),
+            'data-price="1,55">1,86 €<span>/συσκ.'.encode(),
+        ).replace(b'"price": 2.44', b'"price": 1.86')
+        discounted_quote = parse_product(discounted, "https://www.sklavenitis.gr/example/", NOW)
+        self.assertEqual((discounted_quote["price_cents"], discounted_quote["price_unit"],
+                          discounted_quote["analytics_price_cents"]), (186, "συσκ.", 186))
+        event["ecommerce"]["items"][0]["item_id"] = "9999999"
+        invalid = (f'<div data-plugin-product="{escape(json.dumps(product))}"></div>'
+                   f'<script>window.dataLayer.push({json.dumps(event)});</script>').encode()
+        with self.assertRaisesRegex(SourceUnavailable, "does not match"):
+            parse_product(invalid, "https://www.sklavenitis.gr/example/", NOW)
+
+    def test_sklavenitis_categories_collect_visible_prices_and_deduplicate_pages(self):
+        candidate = collect_sklavenitis(FakeSklavenitis())
+        self.assertEqual((candidate.discovered_count, candidate.requested_count,
+                          len(candidate.quotes), candidate.scope),
+                         (3, 3, 3, "storefront_categories_unverified"))
+        quotes = {quote.sku: quote for quote in candidate.quotes}
+        self.assertEqual((quotes["12345"].price_cents, quotes["12345"].price_unit,
+                          quotes["12347"].price_cents, quotes["12347"].price_unit),
+                         (188, "κιλό", 186, "συσκ."))
+
+    def test_sklavenitis_listing_accepts_variant_sku(self):
+        path = "/chartopoleio/molivia/mr-pencil-white-1342866/"
+        page = skl_card("1342866white", "MR PENCIL Μολύβια Λευκά", path,
+                        "1,20", "τεμ.", 1.20).encode()
+        listing = parse_listing_page(page, "https://www.sklavenitis.gr/chartopoleio/", NOW)
+        self.assertEqual(listing.listed_skus, ("1342866white",))
+        self.assertEqual(listing.quotes[0].price_cents, 120)
+
+    def test_sklavenitis_categories_reject_missing_or_conflicting_products(self):
+        with self.assertRaisesRegex(SourceUnavailable, "missed 1 sitemap URLs"):
+            collect_sklavenitis(FakeSklavenitis(missing=True))
+        with self.assertRaisesRegex(SourceUnavailable, "disagree for a SKU"):
+            collect_sklavenitis(FakeSklavenitis(conflict=True))
+
     def test_ab_sitemap_batch_and_unavailable_flag(self):
         source = FakeAB()
         result = collect_ab(source, max_products=2, batch_size=2)
@@ -87,14 +196,114 @@ class AdapterTests(unittest.TestCase):
     def test_source_403_is_not_retried(self):
         from unittest.mock import patch
         error = HTTPError("https://www.ab.gr/api/v1/", 403, "Forbidden", {}, None)
-        with patch("pricefeed.http.urlopen", side_effect=error) as request:
+        with patch("pricefeed.http.build_opener") as opener:
+            opener.return_value.open.side_effect = error
             with self.assertRaisesRegex(SourceUnavailable, "HTTP 403"):
                 SourceHTTP(interval=0.5).get("https://www.ab.gr/api/v1/")
         error.close()
-        request.assert_called_once()
+        opener.return_value.open.assert_called_once()
+
+    def test_source_redirect_cannot_leave_approved_origin(self):
+        from pricefeed.http import _SameOriginRedirect
+        with self.assertRaisesRegex(SourceUnavailable, "redirected outside"):
+            _SameOriginRedirect("www.sklavenitis.gr").redirect_request(
+                None, None, 302, "Found", {}, "https://example.com/product")
 
 
 class StorageTests(unittest.TestCase):
+    def test_posokanei_audit_keeps_identity_and_price_checks_separate(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quotes = (Quote("sklavenitis", "12345", "ΚΟΡΠΗ Φυσικό Μεταλλικό Νερό 1,5lt",
+                            32, "EUR", "τεμ.", "https://www.sklavenitis.gr/water/a/", NOW),
+                      Quote("sklavenitis", "12346", "AIM Οδοντόκρεμα White System 75ml",
+                            199, "EUR", "τεμ.", "https://www.sklavenitis.gr/care/b/", NOW))
+            publish(db, Candidate("sklavenitis", "retailer_storefront", "https://www.sklavenitis.gr/",
+                                  "storefront_categories_unverified", "sklavenitis:all-top-categories",
+                                  NOW, 2, 2, quotes))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "sklavenitis", "products": [
+                {"id": "p1", "name": "ΚΟΡΠΗ Νερό Φυσικό Μεταλλικό 1,5lt",
+                 "retailer_prices": [{"retailer": "sklavenitis", "price": 0.32}]},
+                {"id": "p2", "name": "AIM Οδοντόκρεμα White System 75ml",
+                 "retailer_prices": [{"retailer": "sklavenitis", "price": 2.19}]},
+                {"id": "p3", "name": "Missing 100g",
+                 "retailer_prices": [{"retailer": "sklavenitis", "price": 1.99}]},
+                {"id": "p4", "name": "Unpriced", "retailer_prices": []},
+            ]}), encoding="utf-8")
+            result = audit_capture(db, capture, "sklavenitis")
+            self.assertEqual((result["baseline_priced_count"], result["baseline_unpriced_count"],
+                              result["one_to_one_title_links"], result["same_price_count"],
+                              result["different_price_count"], result["unresolved_count"]),
+                             (3, 1, 2, 1, 1, 1))
+            self.assertFalse(result["baseline_identity_gate_passed"])
+            self.assertEqual(result["unresolved"][0]["reason"], "no_conservative_title_match")
+
+    def test_posokanei_audit_rejects_duplicate_baseline_claims(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quote = Quote("sklavenitis", "12345", "Example 100g", 100, "EUR", "τεμ.",
+                          "https://www.sklavenitis.gr/a/b/", NOW)
+            publish(db, Candidate("sklavenitis", "retailer_storefront", "https://www.sklavenitis.gr/",
+                                  "storefront_categories_unverified", "sklavenitis:all-top-categories",
+                                  NOW, 1, 1, (quote,)))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "sklavenitis", "products": [
+                {"id": product_id, "name": "Example 100g",
+                 "retailer_prices": [{"retailer": "sklavenitis", "price": 1.0}]}
+                for product_id in ("p1", "p2")
+            ]}), encoding="utf-8")
+            result = audit_capture(db, capture, "sklavenitis")
+            self.assertEqual(result["one_to_one_title_links"], 0)
+            self.assertEqual(result["unresolved_by_reason"], {"duplicate_baseline_claim": 2})
+            links = Path(tmp) / "reviewed.csv"
+            links.write_text("posokanei_id,sku,source_url,note\n"
+                             "p1,12345,https://www.sklavenitis.gr/a/b/,Pack verified\n",
+                             encoding="utf-8")
+            reviewed = audit_capture(db, capture, "sklavenitis", links_path=links)
+            self.assertEqual((reviewed["linked_products"], reviewed["reviewed_link_count"]), (1, 1))
+            self.assertEqual(reviewed["unresolved_by_reason"], {"claimed_by_reviewed_link": 1})
+
+    def test_posokanei_audit_strips_only_vetted_extra_manufacturer_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quotes = (Quote("sklavenitis", "12345", "NESTLE Fitness Δημητριακά 375g",
+                            430, "EUR", "τεμ.", "https://www.sklavenitis.gr/a/b/", NOW),
+                      Quote("sklavenitis", "12346", "OTHER Fitness Δημητριακά 540g",
+                            490, "EUR", "τεμ.", "https://www.sklavenitis.gr/a/c/", NOW))
+            publish(db, Candidate("sklavenitis", "retailer_storefront", "https://www.sklavenitis.gr/",
+                                  "storefront_categories_unverified", "sklavenitis:all-top-categories",
+                                  NOW, 2, 2, quotes))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "sklavenitis", "products": [
+                {"id": "p1", "name": "Fitness Δημητριακά 375g",
+                 "retailer_prices": [{"retailer": "sklavenitis", "price": 4.30}]},
+                {"id": "p2", "name": "Fitness Δημητριακά 540g",
+                 "retailer_prices": [{"retailer": "sklavenitis", "price": 4.90}]},
+            ]}), encoding="utf-8")
+            result = audit_capture(db, capture, "sklavenitis")
+            self.assertEqual((result["linked_products"], result["unresolved_count"]), (1, 1))
+            self.assertEqual(result["links"][0]["method"], "extra_manufacturer_prefix")
+            queue = review_queue(db, result)
+            self.assertEqual(queue[0]["posokanei_id"], "p2")
+            self.assertEqual(queue[0]["sku"], "12346")
+            self.assertEqual(result["linked_products"], 1)
+
+    def test_comparison_excludes_changed_units_from_price_movement(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            first = publish(db, candidate(3))
+            changed = candidate(3)
+            changed = replace(changed, quotes=(replace(changed.quotes[0], price_cents=150),
+                                               replace(changed.quotes[1], available=False),
+                                               replace(changed.quotes[2], price_unit="kilo")))
+            second = publish(db, changed)
+            result = compare_snapshots(db, "ab")
+            self.assertEqual((result["older_snapshot_id"], result["newer_snapshot_id"]),
+                             (first, second))
+            self.assertEqual(result["retention_percent"], 100.0)
+            self.assertEqual((result["price_increased"], result["price_decreased"],
+                              result["price_unchanged"], result["price_unit_changed"],
+                              result["availability_changed"]), (1, 0, 1, 1, 1))
+            with self.assertRaisesRegex(ValueError, "chronological order"):
+                compare_snapshots(db, "ab", second, first)
+
     def test_failed_candidate_keeps_prior_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
             first = publish(db, candidate(3))
