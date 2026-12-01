@@ -357,8 +357,11 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
                 same_price = available[sku]["price_cents"] == product["price_cents"]
                 same_numbers = numbers[sku] == baseline_numbers
                 if fallback:
+                    # A transliterated leading brand can lower the title score even
+                    # when the remaining title, numeric tokens, pack and price agree.
                     if (audit["retailer"] == "ab" and available[sku]["manufacturer"]
-                            and same_price and (same_pack or same_numbers) and score >= 0.65):
+                            and same_price and ((same_pack and same_numbers and score >= 0.5)
+                                                    or ((same_pack or same_numbers) and score >= 0.65))):
                         ranked.append((score, sku, lead_present, "title"))
                 elif score >= 0.5 or (same_pack and same_price and score >= 0.3):
                     ranked.append((score, sku, lead_present, "title"))

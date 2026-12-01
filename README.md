@@ -10,7 +10,7 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
-| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Third same-day full local run saved 15,301 priced SKUs with manufacturer; 1,019 of 3,631 priced PosoKanei AB listings linked automatically, 1,386 with 367 additional local reviews, 2,245 unresolved; multi-day freshness and completeness remain unverified |
+| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Third same-day full local run saved 15,301 priced SKUs with manufacturer; 1,019 of 3,631 priced PosoKanei AB listings linked automatically, 1,432 with 413 additional local reviews, 2,199 unresolved; multi-day freshness and completeness remain unverified |
 | Sklavenitis | Public product sitemap, category pages, and public region previews | Explicit full local passes; no production schedule | Five eMarket hubs saved 17,157 distinct priced SKUs in separate local databases; 3,328 of 6,111 PosoKanei priced listings conservatively linked in at least one hub after a focused review, 2,783 unresolved |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
@@ -137,6 +137,8 @@ The [AB repeatability check](docs/AB_REPEATABILITY_2026-12-01.md) compares two f
 [The AB focused review](docs/AB_FOCUSED_REVIEW_2026-12-01.md) records the first 15 individually accepted ID/SKU links. [The AB review continuation](docs/AB_REVIEW_CONTINUATION_2026-12-01.md) records 96 more. [The AB fallback review](docs/AB_FALLBACK_REVIEW_2026-12-01.md) records another 117 accepted pairs and one rejected false match. [The pack and image follow-up](docs/AB_PACK_IMAGE_FOLLOWUP_2026-12-01.md) records another 26 accepted pairs and the remaining 2,358-listing priced comparison gap.
 
 [The bounded AB image review](docs/AB_IMAGE_REVIEW_2026-12-01.md) records 113 more individually checked local identity links, the corrected 2,245-listing gap, and why image similarity cannot safely promote matches automatically.
+
+[The AB text and transliteration follow-up](docs/AB_TEXT_TRANSLITERATION_REVIEW_2026-12-01.md) records 46 more reviewed links and a guarded review-queue change that exposes 54 previously hidden candidates without auto-linking them.
 
 Run the offline test suite with:
 

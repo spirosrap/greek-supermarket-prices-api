@@ -495,6 +495,26 @@ class StorageTests(unittest.TestCase):
             self.assertEqual([(row["sku"], row["candidate_strategy"]) for row in queue],
                              [("12345", "price_pack_title")])
 
+    def test_ab_review_queue_surfaces_transliterated_brand_with_matching_pack_and_price(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quotes = (Quote("ab", "12345", "Σιμιγδάλι Χονδρό  500 gr", 99, "EUR", "piece",
+                            "https://www.ab.gr/p/12345", NOW, manufacturer="ΜΕΛΙΣΣΑ"),
+                      Quote("ab", "12346", "Σιμιγδάλι Ψιλό  500 gr", 99, "EUR", "piece",
+                            "https://www.ab.gr/p/12346", NOW, manufacturer="ΜΕΛΙΣΣΑ"))
+            publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                  "storefront_sitemap_unverified", "ab:sitemap-all",
+                                  NOW, 2, 2, quotes))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "ab_vasilopoulos", "products": [
+                {"id": "p1", "name": "MELISSA Σιμιγδάλι Χονδρό 500gr", "brand": "MELISSA",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 0.99}]},
+            ]}), encoding="utf-8")
+            audit = audit_capture(db, capture, "ab", baseline_retailer="ab_vasilopoulos")
+            self.assertEqual(audit["linked_products"], 0)
+            queue = review_queue(db, audit)
+            self.assertEqual([row["sku"] for row in queue], ["12345"])
+            self.assertFalse(queue[0]["lead_token_present"])
+
     def test_ab_parent_brand_and_source_subbrand_match_exact_or_reordered_title(self):
         with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
             quotes = (Quote("ab", "12345", "Pudding Chocolate 200g", 190, "EUR", "piece",
