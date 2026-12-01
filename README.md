@@ -88,6 +88,16 @@ pricefeed serve --db .local/ab-full.db --require-snapshot ab=ab:sitemap-all \
 curl -fsS 'http://127.0.0.1:8765/readyz'
 ```
 
+Optional local identity audits let the private API look up a retailer quote by a **confirmed** PosoKanei product ID. Supply an `audit-posokanei` JSON report for each main-database retailer with `--identity-audit RETAILER=JSON`, and a separate report for each configured Sklavenitis hub with `--region-identity-audit HUB=JSON`. The server validates every link against the saved quote, including SKU, name, price, price unit, and source URL. Links are pinned to the audited snapshot; after a new snapshot is published, identity reads return 503 and `/readyz` fails until the audit is rerun and the server restarted. Raw quote reads remain available. Audit JSON and reviewed decision files stay local.
+
+```bash
+pricefeed serve --db .local/ab-full.db --require-snapshot ab=ab:sitemap-all \
+  --identity-audit ab=.local/ab-audit.json \
+  --region-db attica=.local/skl-attica.db \
+  --region-identity-audit attica=.local/skl-attica-audit.json
+curl -fsS 'http://127.0.0.1:8765/v1/identity-links?retailer=ab&limit=10'
+```
+
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /healthz` | Process health |
@@ -99,7 +109,12 @@ curl -fsS 'http://127.0.0.1:8765/readyz'
 | `GET /v1/quotes/ab/<sku>` | One product quote |
 | `GET /v1/quotes?retailer=sklavenitis&region=patras&limit=50` | Quotes from one saved Sklavenitis hub, when configured |
 | `GET /v1/quotes/sklavenitis/<sku>?region=patras` | One quote in a named Sklavenitis hub |
+| `GET /v1/identity-links?retailer=ab&limit=50&cursor=` | Audit-confirmed PosoKanei IDs and latest saved retailer quotes, paginated by ID |
+| `GET /v1/identity-links/ab/<posokanei_id>` | One confirmed ID-to-quote link; unconfirmed IDs return 404 |
+| `GET /v1/identity-links?retailer=sklavenitis&region=patras` | Confirmed links for one audited hub |
 Add `snapshot_id=<id>` to either quotes endpoint to read a past snapshot. The ID must belong to the requested retailer. History pagination returns `next_before_id`; `null` ends the list. Historical quotes retain their original observation time and can be stale.
+
+Identity-link responses include the audit method and a `reviewed` flag, plus the retailer quote from the pinned snapshot. Algorithmic conservative links remain distinguishable from manually reviewed links. `identity_coverage` reports linked and unresolved priced PosoKanei IDs; it does not imply that unresolved products are absent from the retailer. Identity links are intentionally current-snapshot only and are not an automatic merge of AB and Sklavenitis products.
 
 `price_cents` is the retailer's listed price in integer EUR cents **for `price_unit`** (for example, piece or kilo). It is not a normalized per-kg or per-litre price. `available: false` means the storefront reported the product unavailable even if it supplied a price. A `next_cursor` of `null` ends pagination. Responses are marked for private caching and send no cross-origin read permission by default. `serve --cors-origin https://your-app.example` allows browser reads from one exact origin. The write operations are CLI-only.
 

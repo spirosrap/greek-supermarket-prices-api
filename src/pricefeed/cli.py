@@ -93,6 +93,10 @@ def main(argv: list[str] | None = None) -> int:
     server.add_argument("--require-snapshot", action="append", default=[],
                         metavar="RETAILER=SELECTION_KEY",
                         help="Require this current scope for /readyz (repeat for each main-db retailer)")
+    server.add_argument("--identity-audit", action="append", default=[], metavar="RETAILER=JSON",
+                        help="Serve confirmed PosoKanei links from a local audit of a main-db snapshot")
+    server.add_argument("--region-identity-audit", action="append", default=[], metavar="HUB=JSON",
+                        help="Serve confirmed links from a local audit of a configured Sklavenitis hub")
     server.add_argument("--cors-origin", help="Allow browser reads from this exact origin")
     args = parser.parse_args(argv)
     try:
@@ -233,6 +237,13 @@ def main(argv: list[str] | None = None) -> int:
                 if not separator or not retailer or not selection_key or retailer in required_snapshots:
                     raise ValueError("Each required snapshot needs a unique RETAILER=SELECTION_KEY")
                 required_snapshots[retailer] = selection_key
+            identity_audits = {}
+            for entry in args.identity_audit:
+                retailer, separator, path = entry.partition("=")
+                if not separator or not retailer or not path or retailer in identity_audits:
+                    raise ValueError("Each identity audit needs a unique RETAILER=JSON")
+                identity_audits[retailer] = Path(path)
+            region_identity_audits = _named_paths(args.region_identity_audit, set(region_dbs))
             if len({path.resolve() for path in [args.db, *region_dbs.values()]}) != 1 + len(region_dbs):
                 raise ValueError("Every served database path must be distinct")
             if args.cors_origin:
@@ -242,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
                         or origin.username or origin.password):
                     raise ValueError("CORS origin must be one exact HTTP(S) origin")
             serve(args.db, args.host, args.port, region_dbs, args.cors_origin,
-                  required_snapshots)
+                  required_snapshots, identity_audits, region_identity_audits)
     except (OSError, SourceUnavailable, ValueError, sqlite3.Error) as exc:
         print(f"pricefeed: {exc}", file=sys.stderr)
         return 1

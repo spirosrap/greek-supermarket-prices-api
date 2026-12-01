@@ -13,11 +13,13 @@ from urllib.parse import parse_qs, urlparse
 
 from .storage import (get_quote, latest, latest_all, list_quotes, list_snapshots, search_quotes,
                       open_read_db, snapshot_by_id)
+from .identity import POSOKANEI_ID, load_identity_audit
 from .sklavenitis_catalog import HUBS
 from .text import words
 
 
 RETAILER = re.compile(r"^[a-z][a-z0-9_-]{1,39}$")
+IDENTITY_LINK = re.compile(r"/v1/identity-links/([a-z][a-z0-9_-]{1,39})/([0-9a-f]{32})")
 
 
 def _region_selection_valid(row: sqlite3.Row | None, region: str) -> bool:
@@ -45,9 +47,13 @@ def snapshot_info(row: sqlite3.Row) -> dict:
 
 def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
                  cors_origin: str | None = None,
-                 required_snapshots: dict[str, str] | None = None):
+                 required_snapshots: dict[str, str] | None = None,
+                 identity_audits: dict[str, Path] | None = None,
+                 region_identity_audits: dict[str, Path] | None = None):
     region_dbs = dict(region_dbs or {})
     required_snapshots = dict(required_snapshots or {})
+    identity_audits = dict(identity_audits or {})
+    region_identity_audits = dict(region_identity_audits or {})
     if set(region_dbs) - set(HUBS):
         raise ValueError("Unknown Sklavenitis public region")
     if any(not RETAILER.fullmatch(retailer) or not selection_key
@@ -55,6 +61,23 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
         raise ValueError("Required snapshots need a retailer and selection key")
     if region_dbs and "sklavenitis" in required_snapshots:
         raise ValueError("Regional Sklavenitis snapshots are required by --region-db")
+    if any(not RETAILER.fullmatch(retailer) for retailer in identity_audits):
+        raise ValueError("Identity audit has an invalid retailer")
+    if region_dbs and "sklavenitis" in identity_audits:
+        raise ValueError("Use a separate identity audit for each served Sklavenitis region")
+    if set(region_identity_audits) - set(region_dbs):
+        raise ValueError("Regional identity audit needs a configured region database")
+    audits = {}
+    for retailer, path in identity_audits.items():
+        with closing(open_read_db(db_path)) as connection:
+            audits[(retailer, None)] = load_identity_audit(path, retailer, connection)
+    for region, path in region_identity_audits.items():
+        with closing(open_read_db(region_dbs[region])) as connection:
+            audit = load_identity_audit(path, "sklavenitis", connection)
+            if not _region_selection_valid(
+                    snapshot_by_id(connection, "sklavenitis", audit.snapshot_id), region):
+                raise ValueError("Regional identity audit has the wrong hub snapshot")
+            audits[("sklavenitis", region)] = audit
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "Pricefeed/0.1"
@@ -63,7 +86,8 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
             payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "no-store" if self.path.startswith("/readyz")
+            self.send_header("Cache-Control", "no-store" if self.path.startswith(
+                ("/readyz", "/v1/identity-links"))
                              else "private, max-age=60")
             if cors_origin:
                 self.send_header("Vary", "Origin")
@@ -101,7 +125,19 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
                                      "stale" if info["stale"] else "ready")
                             checks.append({"retailer": "sklavenitis", "region": region,
                                            "state": state, "snapshot": info})
-                    ready = bool(checks) and all(check["state"] == "ready" for check in checks)
+                    for (retailer, region), audit in sorted(audits.items(),
+                                                           key=lambda item: (item[0][0], item[0][1] or "")):
+                        path = region_dbs[region] if region else db_path
+                        with closing(open_read_db(path)) as connection:
+                            row = latest(connection, retailer)
+                            state = ("ready" if row and row["id"] == audit.snapshot_id and
+                                     row["observed_at"] == audit.observed_at else "outdated")
+                        checks.append({"retailer": retailer, "region": region,
+                                       "kind": "identity_audit", "state": state,
+                                       "snapshot_id": audit.snapshot_id,
+                                       "linked_products": len(audit.links)})
+                    ready = bool(required_snapshots or region_dbs) and all(
+                        check["state"] == "ready" for check in checks)
                     self.respond(200 if ready else 503,
                                  {"status": "ready" if ready else "not_ready", "checks": checks})
                     return
@@ -132,9 +168,11 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
                 item_match = re.fullmatch(
                     r"/v1/quotes/([a-z][a-z0-9_-]{1,39})/([a-zA-Z0-9_.-]{1,120})",
                     parsed.path)
+                identity_match = IDENTITY_LINK.fullmatch(parsed.path)
                 retailer = (item_match.group(1) if item_match else
+                            identity_match.group(1) if identity_match else
                             params.get("retailer", [""])[0] if parsed.path in
-                            ("/v1/quotes", "/v1/snapshots") else None)
+                            ("/v1/quotes", "/v1/snapshots", "/v1/identity-links") else None)
                 if retailer == "sklavenitis" and region_dbs and region is None:
                     self.respond(400, {"error": "region_required"})
                     return
@@ -166,6 +204,49 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
                                      (not raw[0].isdecimal() or not 1 <= int(raw[0]) <= 2**63 - 1)):
                     raise ValueError("Invalid snapshot ID")
                 return int(raw[0]) if raw[0] is not None else None
+
+            identity_match = IDENTITY_LINK.fullmatch(path)
+            if path == "/v1/identity-links" or identity_match:
+                retailer = (identity_match.group(1) if identity_match else
+                            params.get("retailer", [""])[0])
+                if not RETAILER.fullmatch(retailer):
+                    raise ValueError("Invalid retailer")
+                audit = audits.get((retailer, region))
+                if audit is None:
+                    self.respond(404, {"error": "identity_audit_not_configured"})
+                    return
+                snapshot = latest(connection, retailer)
+                if (snapshot is None or snapshot["id"] != audit.snapshot_id
+                        or snapshot["observed_at"] != audit.observed_at):
+                    self.respond(503, {"error": "identity_audit_outdated"})
+                    return
+                if identity_match:
+                    link = audit.links.get(identity_match.group(2))
+                    if link is None:
+                        self.respond(404, {"error": "identity_not_confirmed"})
+                        return
+                    items = [link]
+                    next_cursor = None
+                else:
+                    cursor = params.get("cursor", [""])[0]
+                    try:
+                        limit = int(params.get("limit", ["50"])[0])
+                    except ValueError:
+                        limit = 0
+                    if (not 1 <= limit <= 100 or
+                            (cursor and not POSOKANEI_ID.fullmatch(cursor))):
+                        raise ValueError("Invalid identity page")
+                    items, next_cursor = audit.page(limit, cursor)
+                body = {"snapshot": info(snapshot),
+                        "identity_coverage": {"linked_products": len(audit.links),
+                                              "baseline_priced_count": audit.baseline_priced_count,
+                                              "unresolved_count": audit.unresolved_count},
+                        "items": [{**link, "quote": get_quote(connection, snapshot["id"],
+                                                              link["retailer_sku"])} for link in items]}
+                if not identity_match:
+                    body["next_cursor"] = next_cursor
+                self.respond(200, body)
+                return
 
             if path == "/v1/snapshots":
                 retailer = params.get("retailer", [""])[0]
@@ -233,13 +314,16 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
 
 def serve(db_path: Path, host: str = "127.0.0.1", port: int = 8765,
           region_dbs: dict[str, Path] | None = None, cors_origin: str | None = None,
-          required_snapshots: dict[str, str] | None = None) -> None:
+          required_snapshots: dict[str, str] | None = None,
+          identity_audits: dict[str, Path] | None = None,
+          region_identity_audits: dict[str, Path] | None = None) -> None:
     for region, path in (region_dbs or {}).items():
         with closing(open_read_db(path)) as connection:
             if not _region_selection_valid(latest(connection, "sklavenitis"), region):
                 raise ValueError(f"{region} database has no matching Sklavenitis hub snapshot")
     server = ThreadingHTTPServer((host, port),
-                                 make_handler(db_path, region_dbs, cors_origin, required_snapshots))
+                                 make_handler(db_path, region_dbs, cors_origin, required_snapshots,
+                                              identity_audits, region_identity_audits))
     print(f"Serving read-only pilot API on http://{host}:{server.server_port}", flush=True)
     try:
         server.serve_forever()
