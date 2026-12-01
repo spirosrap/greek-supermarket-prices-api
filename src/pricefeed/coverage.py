@@ -153,7 +153,7 @@ def audit_capture(connection: sqlite3.Connection, capture: Path, retailer: str,
         raise ValueError("Retailer snapshot has no quotes")
     baseline_retailer = baseline_retailer or retailer
     baseline, unpriced = read_capture(capture, baseline_retailer)
-    indexes: list[dict[object, set[str]]] = [defaultdict(set) for _ in range(6)]
+    indexes: list[dict[object, set[str]]] = [defaultdict(set) for _ in range(8)]
     by_sku = {quote["sku"]: quote for quote in source}
     reviewed, rejections = _reviewed_links(links_path, {product["id"] for product in baseline}, by_sku)
     for quote in source:
@@ -164,7 +164,10 @@ def audit_capture(connection: sqlite3.Connection, capture: Path, retailer: str,
             if separator and prefix.upper() in SKLAVENITIS_EXTRA_PREFIXES:
                 indexes[4][_keys(remainder)[0]].add(quote["sku"])
         if retailer == "ab" and quote["manufacturer"]:
-            indexes[5][_keys(quote["manufacturer"] + " " + quote["name"])[0]].add(quote["sku"])
+            manufacturer_keys = _keys(quote["manufacturer"] + " " + quote["name"])
+            indexes[5][manufacturer_keys[0]].add(quote["sku"])
+            indexes[6][manufacturer_keys[2]].add(quote["sku"])
+            indexes[7][manufacturer_keys[3]].add(quote["sku"])
 
     proposed: dict[str, tuple[str, str]] = {}
     unresolved: list[dict] = []
@@ -177,11 +180,16 @@ def audit_capture(connection: sqlite3.Connection, capture: Path, retailer: str,
             proposed[product["id"]] = (reviewed[product["id"]][0], "reviewed_link")
             continue
         title_keys = _keys(product["name"])
-        keys = (*title_keys, title_keys[0], title_keys[0])
+        keys = (*title_keys, title_keys[0], title_keys[0], title_keys[2], title_keys[3])
         methods = ("exact_title", "compact_title", "same_tokens", "canonical_tokens",
-                   "extra_manufacturer_prefix", "source_manufacturer_title")
+                   "extra_manufacturer_prefix", "source_manufacturer_title",
+                   "source_manufacturer_same_tokens", "source_manufacturer_canonical_tokens")
         for index, key, method in zip(indexes, keys, methods):
             candidates = index.get(key, set()) - rejected_by_id[product["id"]]
+            if method == "source_manufacturer_canonical_tokens":
+                pack = _pack_signature(product["name"])
+                candidates = {sku for sku in candidates
+                              if pack and pack == _pack_signature(by_sku[sku]["name"])}
             if candidates:
                 if len(candidates) == 1:
                     sku = next(iter(candidates))
@@ -199,9 +207,30 @@ def audit_capture(connection: sqlite3.Connection, capture: Path, retailer: str,
             unresolved.append({**product, "reason": reason,
                                "candidate_skus": []})
 
+    # A new token candidate must not displace an existing, stronger link.
+    proposed_by_sku: dict[str, list[str]] = defaultdict(list)
+    for product_id, (sku, _) in proposed.items():
+        proposed_by_sku[sku].append(product_id)
+    baseline_by_id = {product["id"]: product for product in baseline}
+    for sku, product_ids in proposed_by_sku.items():
+        def rank(product_id: str) -> int:
+            method = proposed[product_id][1]
+            return {"source_manufacturer_same_tokens": 1,
+                    "source_manufacturer_canonical_tokens": 2}.get(method, 0)
+
+        strongest_rank = min(rank(product_id) for product_id in product_ids)
+        stronger = [product_id for product_id in product_ids
+                    if rank(product_id) == strongest_rank]
+        if len(stronger) == 1:
+            for product_id in product_ids:
+                if product_id != stronger[0]:
+                    unresolved.append({**baseline_by_id[product_id],
+                                       "reason": "claimed_by_stronger_match",
+                                       "candidate_skus": [sku]})
+                    del proposed[product_id]
+
     claims = Counter(sku for sku, _ in proposed.values())
     accepted: list[dict] = []
-    baseline_by_id = {product["id"]: product for product in baseline}
     for product_id, (sku, method) in proposed.items():
         product = baseline_by_id[product_id]
         if claims[sku] > 1:
@@ -243,14 +272,23 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
     """Rank possible links for human review; these never count as confirmed coverage."""
     if not 1 <= per_product <= 10:
         raise ValueError("Review queue needs between one and ten suggestions per product")
+    has_manufacturer = "manufacturer" in {
+        row["name"] for row in connection.execute("PRAGMA table_info(quotes)")}
+    manufacturer_field = "manufacturer" if has_manufacturer else "NULL AS manufacturer"
     source = connection.execute(
-        "SELECT sku,name,price_cents,source_url FROM quotes WHERE snapshot_id=?",
+        f"SELECT sku,name,price_cents,source_url,{manufacturer_field} "
+        "FROM quotes WHERE snapshot_id=?",
         (audit["snapshot_id"],),
     ).fetchall()
     claimed = {row["retailer_sku"] for row in audit["links"]}
     rejected = {(row["posokanei_id"], row["sku"]) for row in audit["rejected_pairs"]}
     available = {row["sku"]: row for row in source if include_claimed or row["sku"] not in claimed}
-    words = {sku: set(_words(row["name"])) for sku, row in available.items()}
+    search_names = {
+        sku: (f"{row['manufacturer']} {row['name']}"
+              if audit["retailer"] == "ab" and row["manufacturer"] else row["name"])
+        for sku, row in available.items()
+    }
+    words = {sku: set(_words(name)) for sku, name in search_names.items()}
     numbers = {sku: _numbers(row["name"]) for sku, row in available.items()}
     packs = {sku: _pack_signature(row["name"]) for sku, row in available.items()}
     inverted: dict[str, set[str]] = defaultdict(set)
@@ -273,16 +311,24 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
             candidates.update(inverted[token])
         ranked: list[tuple[float, str]] = []
         normalized = " ".join(_words(product["name"]))
+
+        def candidate_score(title: str) -> float:
+            title_words = _words(title)
+            title_tokens = set(title_words)
+            overlap = len(tokens & title_tokens) / len(tokens | title_tokens)
+            similarity = SequenceMatcher(None, normalized, " ".join(title_words)).ratio()
+            return (overlap + similarity) / 2
+
         for sku in candidates:
             if (product["id"], sku) in rejected:
                 continue
             retailer_words = words[sku]
             if lead and lead not in retailer_words:
                 continue
-            overlap = len(tokens & retailer_words) / len(tokens | retailer_words)
-            similarity = SequenceMatcher(None, normalized,
-                                         " ".join(_words(available[sku]["name"]))).ratio()
-            score = round((overlap + similarity) / 2, 4)
+            score = candidate_score(available[sku]["name"])
+            if search_names[sku] != available[sku]["name"]:
+                score = max(score, candidate_score(search_names[sku]))
+            score = round(score, 4)
             same_pack = bool(baseline_pack) and packs[sku] == baseline_pack
             same_price = available[sku]["price_cents"] == product["price_cents"]
             if score >= 0.5 or (same_pack and same_price and score >= 0.3):
@@ -297,6 +343,7 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
                 "posokanei_id": product["id"], "posokanei_name": product["name"],
                 "posokanei_price_cents": product["price_cents"], "sku": sku,
                 "retailer_name": row["name"], "retailer_price_cents": row["price_cents"],
+                "retailer_manufacturer": row["manufacturer"],
                 "source_url": row["source_url"], "title_score": score,
                 "same_numeric_tokens": numbers[sku] == baseline_numbers,
                 "same_pack": bool(baseline_pack) and packs[sku] == baseline_pack,

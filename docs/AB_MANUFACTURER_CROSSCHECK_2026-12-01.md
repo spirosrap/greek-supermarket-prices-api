@@ -40,4 +40,4 @@ pricefeed audit-posokanei .local/posokanei-ab.json \
   --report .local/ab-manufacturer-audit.json
 ```
 
-A future full AB run should measure the automatic manufacturer-title rule, inspect the 11 price differences, and repeat on later dates before consumer use. Source access and reuse terms, location, availability, and promotion semantics remain separate deployment gates.
+A later [full manufacturer snapshot and audit](AB_FULL_MANUFACTURER_2026-12-01.md) measured the automatic rule and kept the 11 price differences separate from identity. Later-day freshness, source access and reuse terms, location, availability, and promotion semantics remain separate deployment gates.

@@ -10,7 +10,7 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
-| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Two same-day full local runs matched; a local manufacturer-verified review linked 513 of 3,631 priced PosoKanei AB listings; multi-day freshness and completeness remain unverified |
+| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Third same-day full local run saved 15,301 priced SKUs with manufacturer; 1,001 of 3,631 priced PosoKanei AB listings conservatively linked, 2,630 unresolved; multi-day freshness and completeness remain unverified |
 | Sklavenitis | Public product sitemap, category pages, and public region previews | Explicit full local passes; no production schedule | Five eMarket hubs saved 17,157 distinct priced SKUs in separate local databases; 3,328 of 6,111 PosoKanei priced listings conservatively linked in at least one hub after a focused review, 2,783 unresolved |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
@@ -64,7 +64,7 @@ pricefeed audit-posokanei /path/to/posokanei-skl.json --retailer sklavenitis --r
 
 The command reports one-to-one conservative title/pack links, price agreements, and unresolved identities. Its Sklavenitis matcher also accepts an extra, vetted manufacturer prefix when the remaining title matches exactly. It normalizes a pack multiplier written as Greek `Χ` versus Latin `x` and a mixed-script `Mε` word. `--review-queue` writes ranked, **unconfirmed** title suggestions for human review, including pack-number and price agreement flags. `--require-complete` exits with code 2 while any baseline identity is unresolved. A local review CSV can be supplied with `--links`; it requires `posokanei_id,sku,source_url,note` and an optional `decision` (`accept` or `reject`). Accepted pairs need unique baseline IDs and SKUs. Rejected pairs stay out of automatic links and future review queues. Notes are retained in the local audit report. Neither a fuzzy name nor a matching price is automatically accepted as product identity.
 
-For AB's PosoKanei capture, pass `--retailer ab --baseline-retailer ab_vasilopoulos`. New AB snapshots can conservatively link a unique source manufacturer-plus-title to an identical normalized baseline title. Price agreement is reported separately. The [manufacturer cross-check](docs/AB_MANUFACTURER_CROSSCHECK_2026-12-01.md) records why a brand-blind title match is unsafe and the current locally reviewed result.
+For AB's PosoKanei capture, pass `--retailer ab --baseline-retailer ab_vasilopoulos`. New AB snapshots can conservatively link a unique source manufacturer-plus-title, including reordered words or unit-normalized tokens with an equal explicit pack. Price agreement is reported separately. With `--review-queue`, AB suggestions search both the source title and its manufacturer, since the storefront title often omits the brand; the CSV includes `retailer_manufacturer`. Suggestions are still unconfirmed. The [manufacturer cross-check](docs/AB_MANUFACTURER_CROSSCHECK_2026-12-01.md) explains why a brand-blind title match is unsafe; the [full manufacturer audit](docs/AB_FULL_MANUFACTURER_2026-12-01.md) records the current result.
 
 For a combined review of separately saved regional snapshots, run `audit-posokanei-regions` with repeated `--region HUB=DB` and optional hub-specific `--links HUB=CSV`. It keeps each hub's observed price separate, deduplicates candidate SKUs across hubs, flags competing baseline IDs and candidates already claimed by another baseline ID in the same hub, and writes a local review queue. Explicit g/kg and ml/l pack equivalence can add suggestions when titles differ; it never confirms a link. The [regional review note](docs/SKLAVENITIS_REGIONAL_REVIEW_2026-12-01.md) gives the five-hub command and measured split.
 
@@ -94,7 +94,7 @@ Add `snapshot_id=<id>` to either quotes endpoint to read a past snapshot. The ID
 
 `price_cents` is the retailer's listed price in integer EUR cents **for `price_unit`** (for example, piece or kilo). It is not a normalized per-kg or per-litre price. `available: false` means the storefront reported the product unavailable even if it supplied a price. A `next_cursor` of `null` ends pagination. Responses are marked for private caching and send no cross-origin read permission by default. `serve --cors-origin https://your-app.example` allows browser reads from one exact origin. The write operations are CLI-only.
 
-Optional `q` on `/v1/quotes` searches the selected saved snapshot; it never requests a retailer site. All query words must match the beginning of a title word after case and accent normalization. The query accepts 2–120 characters and up to eight words. Search results retain the normal SKU cursor, source attribution, and snapshot freshness. This is title search over individual retailer quotes, not cross-retailer product identity or proof of catalogue completeness. It currently scans the selected snapshot, so a larger deployment will need an index and load testing.
+Optional `q` on `/v1/quotes` searches the selected saved snapshot; it never requests a retailer site. All query words must match the beginning of a title word after case and accent normalization; AB quotes also search their saved manufacturer name. The query accepts 2–120 characters and up to eight words. Search results retain the normal SKU cursor, source attribution, and snapshot freshness. This is search over individual retailer quotes, not cross-retailer product identity or proof of catalogue completeness. It currently scans the selected snapshot, so a larger deployment will need an index and load testing.
 
 ```bash
 curl -fsS 'http://127.0.0.1:8765/v1/status'
@@ -113,6 +113,8 @@ A [dated full AB versus direct PosoKanei comparison](docs/AB_COMPARISON_2026-12-
 The [AB repeatability check](docs/AB_REPEATABILITY_2026-12-01.md) compares two full local runs on the same day, including SKU retention, listed prices, and availability.
 
 [The AB manufacturer cross-check](docs/AB_MANUFACTURER_CROSSCHECK_2026-12-01.md) records a bounded live manufacturer check, rejected false title matches, and the conservative local PosoKanei comparison.
+
+[The full AB manufacturer audit](docs/AB_FULL_MANUFACTURER_2026-12-01.md) records the third local full run, 1,001 confirmed PosoKanei identity links, and the manufacturer-aware review queue.
 
 [The PosoKanei source-access review](docs/POSOKANEI_SOURCE_ACCESS_2026-12-01.md) records the published direct-feed and crawling model, what the consumer-facing API exposed during that comparison, and the unresolved reuse terms.
 

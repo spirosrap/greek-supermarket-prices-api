@@ -220,7 +220,7 @@ def list_quotes(connection: sqlite3.Connection, snapshot_id: int, limit: int, cu
 
 def search_quotes(connection: sqlite3.Connection, snapshot_id: int, query: str,
                   limit: int, cursor: str) -> tuple[list[dict], str | None]:
-    """Search one saved snapshot by accent-insensitive title prefixes, never the retailer site."""
+    """Search saved titles and AB manufacturers, never the retailer site."""
     terms = words(query)
     matches: list[sqlite3.Row] = []
     for row in connection.execute(
@@ -228,6 +228,8 @@ def search_quotes(connection: sqlite3.Connection, snapshot_id: int, query: str,
         (snapshot_id, cursor),
     ):
         title = words(row["name"])
+        if row["retailer"] == "ab" and "manufacturer" in row.keys() and row["manufacturer"]:
+            title.extend(words(row["manufacturer"]))
         if all(any(token.startswith(term) for token in title) for term in terms):
             matches.append(row)
             if len(matches) > limit:
