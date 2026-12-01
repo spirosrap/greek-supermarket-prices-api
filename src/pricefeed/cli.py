@@ -16,8 +16,8 @@ from .coverage import audit_capture, review_queue
 from .feed import import_csv
 from .http import SourceHTTP, SourceUnavailable
 from .sklavenitis import probe_product
-from .sklavenitis_catalog import collect_sklavenitis
-from .storage import compare_snapshots, latest_all, open_db, open_read_db, publish
+from .sklavenitis_catalog import HUBS, collect_sklavenitis
+from .storage import compare_snapshots, latest, latest_all, open_db, open_read_db, publish
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -36,6 +36,8 @@ def main(argv: list[str] | None = None) -> int:
     skl_collect.add_argument("--db", type=Path, default=Path(".local/prices.db"))
     skl_collect.add_argument("--interval", type=float, default=1.0)
     skl_collect.add_argument("--timeout", type=float, default=90.0)
+    skl_collect.add_argument("--hub", choices=sorted(HUBS),
+                             help="Select one public eMarket region; use a separate database per region")
     feed = sub.add_parser("import-feed", help="Import an independently supplied retailer CSV")
     feed.add_argument("file", type=Path)
     feed.add_argument("--retailer", required=True)
@@ -81,6 +83,15 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "collect-sklavenitis":
             if args.interval < 1:
                 raise ValueError("Sklavenitis collection requires at least one second between requests")
+            if args.hub and args.db == Path(".local/prices.db"):
+                raise ValueError("Regional Sklavenitis collection requires an explicit, separate --db")
+            selection_key = (f"sklavenitis:hub:{args.hub}" if args.hub
+                             else "sklavenitis:all-top-categories")
+            if args.db.exists():
+                with closing(open_read_db(args.db)) as connection:
+                    previous = latest(connection, "sklavenitis")
+                    if previous and previous["selection_key"] != selection_key:
+                        raise ValueError("Sklavenitis hub differs from this database's existing snapshot")
 
             def skl_progress(done: int, total: int, category: str) -> None:
                 print(f"Sklavenitis categories: {done}/{total} ({category})",
@@ -88,8 +99,11 @@ def main(argv: list[str] | None = None) -> int:
 
             candidate = collect_sklavenitis(
                 SourceHTTP(interval=args.interval, timeout=args.timeout,
-                           allowed_origin="www.sklavenitis.gr"), skl_progress)
+                           allowed_origin="www.sklavenitis.gr"), skl_progress, args.hub)
             with closing(open_db(args.db)) as connection:
+                previous = latest(connection, "sklavenitis")
+                if previous and previous["selection_key"] != candidate.selection_key:
+                    raise ValueError("Sklavenitis hub differs from this database's existing snapshot")
                 snapshot_id = publish(connection, candidate)
                 receipt = snapshot_info(connection.execute(
                     "SELECT * FROM snapshots WHERE id=?", (snapshot_id,)).fetchone())

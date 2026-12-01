@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import time
+from http.cookiejar import CookieJar
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPCookieProcessor, Request, build_opener
 
 
 USER_AGENT = "GreekSupermarketPricesAPI/0.1 (+https://github.com/spirosrap/greek-supermarket-prices-api)"
@@ -39,11 +40,18 @@ class SourceHTTP:
         self.interval = interval
         self.timeout = timeout
         self.allowed_origin = allowed_origin
-        self.opener = build_opener(_SameOriginRedirect(allowed_origin))
+        handlers = [_SameOriginRedirect(allowed_origin)]
+        if allowed_origin == "www.sklavenitis.gr":
+            handlers.append(HTTPCookieProcessor(CookieJar()))
+        self.opener = build_opener(*handlers)
         self.last_request = 0.0
 
     def get(self, url: str, limit: int = 8_000_000) -> bytes:
         return self._request(url, None, {}, limit)
+
+    def post_empty(self, url: str, headers: dict[str, str], limit: int = 100_000) -> bytes:
+        """Submit a retailer's public, no-body region preview in the same session."""
+        return self._request(url, b"", headers, limit)
 
     def post_json(self, url: str, payload: dict, operation: str, limit: int = 8_000_000) -> dict:
         data = json.dumps(payload, separators=(",", ":")).encode("utf-8")

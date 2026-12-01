@@ -23,7 +23,8 @@ def snapshot_info(row: sqlite3.Row) -> dict:
     return {
         "retailer": row["retailer"], "snapshot_id": row["id"],
         "source_kind": row["source_kind"], "source_ref": row["source_ref"],
-        "coverage_mode": row["scope"], "observed_at": row["observed_at"],
+        "coverage_mode": row["scope"], "selection_key": row["selection_key"],
+        "observed_at": row["observed_at"],
         "published_at": row["published_at"], "discovered_count": row["discovered_count"],
         "requested_count": row["requested_count"], "quote_count": row["quote_count"],
         "age_seconds": age, "stale": age > 24 * 3600,
