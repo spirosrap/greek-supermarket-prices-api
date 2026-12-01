@@ -882,6 +882,106 @@ class StorageTests(unittest.TestCase):
 
 
 class ApiTests(unittest.TestCase):
+    def test_readiness_requires_fresh_expected_snapshots_and_regions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main_db = root / "main.db"
+            region_db = root / "patras.db"
+            old_time = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+            with closing(open_db(main_db)) as db:
+                publish(db, candidate(3))
+            region_quote = Quote("sklavenitis", "12345", "Example 100g", 145, "EUR", "τεμ.",
+                                 "https://www.sklavenitis.gr/a/b/", old_time)
+            region_candidate = Candidate("sklavenitis", "retailer_storefront",
+                                         "https://www.sklavenitis.gr/",
+                                         "storefront_categories_unverified", "sklavenitis:hub:patras",
+                                         old_time, 1, 1, (region_quote,))
+            with closing(open_db(region_db)) as db:
+                publish(db, region_candidate)
+            server = ThreadingHTTPServer(
+                ("127.0.0.1", 0),
+                make_handler(main_db, {"patras": region_db},
+                             required_snapshots={"ab": "ab:sitemap-all"}))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+
+                def readiness():
+                    try:
+                        response = urlopen(base + "/readyz")
+                    except HTTPError as error:
+                        response = error
+                    with response:
+                        return response.code, json.load(response), response.headers["Cache-Control"]
+
+                code, payload, cache = readiness()
+                self.assertEqual(code, 503)
+                self.assertEqual(cache, "no-store")
+                self.assertEqual([(x["state"], x.get("region")) for x in payload["checks"]],
+                                 [("selection_mismatch", None), ("stale", "patras")])
+                with closing(open_db(main_db)) as db:
+                    publish(db, candidate(3, "ab:sitemap-all"))
+                code, payload, _ = readiness()
+                self.assertEqual(code, 503)
+                self.assertEqual([x["state"] for x in payload["checks"]], ["ready", "stale"])
+                with closing(open_db(region_db)) as db:
+                    fresh = replace(region_candidate, observed_at=NOW,
+                                    quotes=(replace(region_quote, observed_at=NOW),))
+                    publish(db, fresh)
+                code, payload, _ = readiness()
+                self.assertEqual(code, 200)
+                self.assertEqual(payload["status"], "ready")
+                self.assertEqual([x["state"] for x in payload["checks"]], ["ready", "ready"])
+                with urlopen(base + "/healthz") as response:
+                    self.assertEqual(response.status, 200)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+    def test_readiness_needs_explicit_requirements(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "prices.db"
+            with closing(open_db(db_path)) as db:
+                publish(db, candidate(3))
+            server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(db_path))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(f"http://127.0.0.1:{server.server_port}/readyz")
+                self.assertEqual(error.exception.code, 503)
+                with error.exception:
+                    self.assertEqual(json.load(error.exception)["checks"], [])
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
+    def test_readiness_reports_missing_required_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "prices.db"
+            with closing(open_db(db_path)):
+                pass
+            server = ThreadingHTTPServer(
+                ("127.0.0.1", 0), make_handler(db_path,
+                                                 required_snapshots={"ab": "ab:sitemap-all"}))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(f"http://127.0.0.1:{server.server_port}/readyz")
+                self.assertEqual(error.exception.code, 503)
+                with error.exception:
+                    check = json.load(error.exception)["checks"][0]
+                self.assertEqual(check["state"], "missing")
+                self.assertIsNone(check["snapshot"])
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
     def test_server_rejects_mislabeled_regional_database_before_listening(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "patras.db"

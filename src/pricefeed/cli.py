@@ -90,6 +90,9 @@ def main(argv: list[str] | None = None) -> int:
     server.add_argument("--port", type=int, default=8765)
     server.add_argument("--region-db", action="append", default=[], metavar="HUB=DB",
                         help="Serve a saved Sklavenitis hub snapshot from a separate database")
+    server.add_argument("--require-snapshot", action="append", default=[],
+                        metavar="RETAILER=SELECTION_KEY",
+                        help="Require this current scope for /readyz (repeat for each main-db retailer)")
     server.add_argument("--cors-origin", help="Allow browser reads from this exact origin")
     args = parser.parse_args(argv)
     try:
@@ -224,6 +227,12 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
             region_dbs = _named_paths(args.region_db, set(HUBS))
+            required_snapshots = {}
+            for entry in args.require_snapshot:
+                retailer, separator, selection_key = entry.partition("=")
+                if not separator or not retailer or not selection_key or retailer in required_snapshots:
+                    raise ValueError("Each required snapshot needs a unique RETAILER=SELECTION_KEY")
+                required_snapshots[retailer] = selection_key
             if len({path.resolve() for path in [args.db, *region_dbs.values()]}) != 1 + len(region_dbs):
                 raise ValueError("Every served database path must be distinct")
             if args.cors_origin:
@@ -232,7 +241,8 @@ def main(argv: list[str] | None = None) -> int:
                         or origin.path or origin.params or origin.query or origin.fragment
                         or origin.username or origin.password):
                     raise ValueError("CORS origin must be one exact HTTP(S) origin")
-            serve(args.db, args.host, args.port, region_dbs, args.cors_origin)
+            serve(args.db, args.host, args.port, region_dbs, args.cors_origin,
+                  required_snapshots)
     except (OSError, SourceUnavailable, ValueError, sqlite3.Error) as exc:
         print(f"pricefeed: {exc}", file=sys.stderr)
         return 1

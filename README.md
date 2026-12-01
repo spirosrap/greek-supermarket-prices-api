@@ -80,9 +80,18 @@ Imported feeds remain marked `feed_unverified` until a coverage agreement and ch
 
 The server binds to localhost by default and opens existing SQLite databases in read-only mode. Its responses include source provenance, observed and published times, coverage mode, selection key, discovered and requested counts, and a 24-hour staleness flag. A missing database returns HTTP 503; it is never created by a read request. Optional `--region-db HUB=DB` values route Sklavenitis reads to the matching saved hub database. When configured, Sklavenitis quotes and history require `region=<hub>`; a missing region returns HTTP 400. `/v1/status` lists those hubs separately as `regional_snapshots`.
 
+For a private shadow service, declare each required main-database scope with `--require-snapshot RETAILER=SELECTION_KEY`. Every configured regional database is required automatically. `GET /readyz` returns HTTP 200 only while all required snapshots exist, have the expected selection key, and were observed within 24 hours. Missing, mismatched, or stale snapshots return HTTP 503 with per-source states; storage errors return HTTP 503 with `storage_unavailable`. Without any declared requirement, it returns 503. This is a snapshot availability check, not a claim that the source is complete, licensed for public reuse, or ready to replace PosoKanei. `GET /healthz` only checks that the process is responding.
+
+```bash
+pricefeed serve --db .local/ab-full.db --require-snapshot ab=ab:sitemap-all \
+  --region-db attica=.local/skl-attica.db --host 127.0.0.1
+curl -fsS 'http://127.0.0.1:8765/readyz'
+```
+
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /healthz` | Process health |
+| `GET /readyz` | Required snapshot scope and 24-hour freshness; HTTP 503 when unavailable |
 | `GET /v1/status` | Latest validated snapshot per retailer |
 | `GET /v1/snapshots?retailer=ab&limit=50&before_id=` | Newest-first snapshot history, up to 100 per page |
 | `GET /v1/quotes?retailer=ab&limit=50&cursor=` | Paginated quotes, up to 100 per page |
