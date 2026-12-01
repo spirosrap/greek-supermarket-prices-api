@@ -32,6 +32,8 @@ pricefeed collect-sklavenitis --full
 pricefeed collect-sklavenitis --full --hub thessaloniki --db .local/skl-thessaloniki.db
 pricefeed status
 pricefeed serve --host 127.0.0.1 --port 8765
+pricefeed serve --db .local/combined.db --region-db attica=.local/skl-attica.db \
+  --region-db thessaloniki=.local/skl-thessaloniki.db
 ```
 
 `collect-ab` is an explicit one-shot operation. It makes five requests for the default sample: robots, sitemap index, sitemap, and two product batches. Sample mode accepts at most 200 products. `--full` requests every product ID in the current sitemap (with a 25,000-ID safety limit). Both modes batch at most 25 products, wait at least half a second between source requests, and stop on access denials or rate limits. Full mode is marked `storefront_sitemap_unverified`; a sitemap listing is not proof of every in-store product or every location's price. No scheduler is installed. A failed or incomplete collection leaves the last validated snapshot in place.
@@ -52,7 +54,7 @@ pricefeed probe-sklavenitis 'https://www.sklavenitis.gr/path/to/product/'
 
 `collect-sklavenitis --full` is an explicit one-shot operation. It reads product sitemap URLs, then every page of the listed top-level categories with at least one second between requests. It uses the visible sale price and unit, deduplicates identical repeated SKUs, rejects conflicting duplicates or missing sitemap URLs, and publishes only after the complete candidate passes validation. Its snapshot is marked `storefront_categories_unverified`; a category pass does not prove every store or delivery-area price. No PosoKanei data is used to produce this snapshot. [The collector note](docs/SKLAVENITIS_COLLECTOR.md) explains the checks and limits.
 
-`--hub` explicitly selects one of the storefront's public region previews: `attica`, `thessaloniki`, `patras`, `larissa`, or `ioannina`. It uses that region's category menu and preserves the hub in each quote's `context` and the snapshot's `selection_key`. The regional category pass does not use the product sitemap as a coverage gate, so `discovered_count` is `null`. Use a separate database for each region; the CLI rejects switching an existing Sklavenitis database to a different hub. The read API currently serves one latest snapshot per retailer and does not combine regions or choose a delivery location. Regional captures are local coverage diagnostics, not a location-aware replacement feed.
+`--hub` explicitly selects one of the storefront's public region previews: `attica`, `thessaloniki`, `patras`, `larissa`, or `ioannina`. It uses that region's category menu and preserves the hub in each quote's `context` and the snapshot's `selection_key`. The regional category pass does not use the product sitemap as a coverage gate, so `discovered_count` is `null`. Use a separate database for each region; the CLI rejects switching an existing Sklavenitis database to a different hub. The read API can route to saved regional snapshots when explicitly configured with `--region-db HUB=DB`. It does not combine regions or choose a delivery location. Regional captures are local coverage diagnostics, not a location-aware replacement feed.
 
 To audit a saved snapshot against a **separately captured local** PosoKanei baseline, without adding government data to this API:
 
@@ -62,7 +64,7 @@ pricefeed audit-posokanei /path/to/posokanei-skl.json --retailer sklavenitis --r
 
 The command reports one-to-one conservative title/pack links, price agreements, and unresolved identities. Its Sklavenitis matcher also accepts an extra, vetted manufacturer prefix when the remaining title matches exactly. It normalizes a pack multiplier written as Greek `Χ` versus Latin `x` and a mixed-script `Mε` word. `--review-queue` writes ranked, **unconfirmed** title suggestions for human review, including pack-number and price agreement flags. `--require-complete` exits with code 2 while any baseline identity is unresolved. A local review CSV can be supplied with `--links`; it requires `posokanei_id,sku,source_url,note` and an optional `decision` (`accept` or `reject`). Accepted pairs need unique baseline IDs and SKUs. Rejected pairs stay out of automatic links and future review queues. Notes are retained in the local audit report. Neither a fuzzy name nor a matching price is automatically accepted as product identity.
 
-For a combined review of separately saved regional snapshots, run `audit-posokanei-regions` with repeated `--region HUB=DB` and optional hub-specific `--links HUB=CSV`. It keeps each hub's observed price separate, deduplicates candidate SKUs across hubs, flags competing baseline IDs, and writes a local review queue. Explicit g/kg and ml/l pack equivalence can add suggestions when titles differ; it never confirms a link. The [regional review note](docs/SKLAVENITIS_REGIONAL_REVIEW_2026-12-01.md) gives the five-hub command and measured split.
+For a combined review of separately saved regional snapshots, run `audit-posokanei-regions` with repeated `--region HUB=DB` and optional hub-specific `--links HUB=CSV`. It keeps each hub's observed price separate, deduplicates candidate SKUs across hubs, flags competing baseline IDs and candidates already claimed by another baseline ID in the same hub, and writes a local review queue. Explicit g/kg and ml/l pack equivalence can add suggestions when titles differ; it never confirms a link. The [regional review note](docs/SKLAVENITIS_REGIONAL_REVIEW_2026-12-01.md) gives the five-hub command and measured split.
 
 For a retailer-supplied feed, use UTF-8 CSV with `sku,name,price_eur,price_unit,observed_at,source_url` columns. `currency` (EUR) and `available` (`true` or `false`) are optional. Each observation needs a timezone-aware timestamp and a public HTTPS source URL:
 
@@ -74,7 +76,7 @@ Imported feeds remain marked `feed_unverified` until a coverage agreement and ch
 
 ## Read API
 
-The server binds to localhost by default and opens an existing SQLite database in read-only mode. Its responses include source provenance, observed and published times, coverage mode, selection key, discovered and requested counts, and a 24-hour staleness flag. A missing database returns HTTP 503; it is never created by a read request.
+The server binds to localhost by default and opens existing SQLite databases in read-only mode. Its responses include source provenance, observed and published times, coverage mode, selection key, discovered and requested counts, and a 24-hour staleness flag. A missing database returns HTTP 503; it is never created by a read request. Optional `--region-db HUB=DB` values route Sklavenitis reads to the matching saved hub database. When configured, Sklavenitis quotes and history require `region=<hub>`; a missing region returns HTTP 400. `/v1/status` lists those hubs separately as `regional_snapshots`.
 
 | Endpoint | Purpose |
 | --- | --- |
@@ -84,9 +86,11 @@ The server binds to localhost by default and opens an existing SQLite database i
 | `GET /v1/quotes?retailer=ab&limit=50&cursor=` | Paginated quotes, up to 100 per page |
 | `GET /v1/quotes?retailer=sklavenitis&q=μαρατ%20φραουλ&limit=50&cursor=` | Search one saved retailer snapshot by accent-insensitive title prefixes |
 | `GET /v1/quotes/ab/<sku>` | One product quote |
+| `GET /v1/quotes?retailer=sklavenitis&region=patras&limit=50` | Quotes from one saved Sklavenitis hub, when configured |
+| `GET /v1/quotes/sklavenitis/<sku>?region=patras` | One quote in a named Sklavenitis hub |
 Add `snapshot_id=<id>` to either quotes endpoint to read a past snapshot. The ID must belong to the requested retailer. History pagination returns `next_before_id`; `null` ends the list. Historical quotes retain their original observation time and can be stale.
 
-`price_cents` is the retailer's listed price in integer EUR cents **for `price_unit`** (for example, piece or kilo). It is not a normalized per-kg or per-litre price. `available: false` means the storefront reported the product unavailable even if it supplied a price. A `next_cursor` of `null` ends pagination. Every response includes `Access-Control-Allow-Origin: *`; the write operations are CLI-only.
+`price_cents` is the retailer's listed price in integer EUR cents **for `price_unit`** (for example, piece or kilo). It is not a normalized per-kg or per-litre price. `available: false` means the storefront reported the product unavailable even if it supplied a price. A `next_cursor` of `null` ends pagination. Responses are marked for private caching and send no cross-origin read permission by default. `serve --cors-origin https://your-app.example` allows browser reads from one exact origin. The write operations are CLI-only.
 
 Optional `q` on `/v1/quotes` searches the selected saved snapshot; it never requests a retailer site. All query words must match the beginning of a title word after case and accent normalization. The query accepts 2–120 characters and up to eight words. Search results retain the normal SKU cursor, source attribution, and snapshot freshness. This is title search over individual retailer quotes, not cross-retailer product identity or proof of catalogue completeness. It currently scans the selected snapshot, so a larger deployment will need an index and load testing.
 
@@ -119,6 +123,8 @@ The [AB repeatability check](docs/AB_REPEATABILITY_2026-12-01.md) compares two f
 [The Sklavenitis regional coverage check](docs/SKLAVENITIS_REGIONAL_COVERAGE_2026-12-01.md) records the public hub-selection path, distinct regional catalogues, and the per-hub PosoKanei identity audit.
 
 [The Sklavenitis regional review](docs/SKLAVENITIS_REGIONAL_REVIEW_2026-12-01.md) combines the five independent audits into one local review queue, records seven verified links, and distinguishes title ambiguity from a lack of suggestions.
+
+[The Sklavenitis regional API and gap follow-up](docs/SKLAVENITIS_REGIONAL_API_2026-12-01.md) records hub-specific read routing, the claimed-SKU review leads, and the remaining no-suggestion set.
 
 Run the offline test suite with:
 

@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import sqlite3
 import sys
+from urllib.parse import urlparse
 
 from .ab import collect_ab
 from .api import serve, snapshot_info
@@ -86,6 +87,9 @@ def main(argv: list[str] | None = None) -> int:
     server.add_argument("--db", type=Path, default=Path(".local/prices.db"))
     server.add_argument("--host", default="127.0.0.1")
     server.add_argument("--port", type=int, default=8765)
+    server.add_argument("--region-db", action="append", default=[], metavar="HUB=DB",
+                        help="Serve a saved Sklavenitis hub snapshot from a separate database")
+    server.add_argument("--cors-origin", help="Allow browser reads from this exact origin")
     args = parser.parse_args(argv)
     try:
         if args.command == "collect-ab":
@@ -182,7 +186,13 @@ def main(argv: list[str] | None = None) -> int:
                         raise ValueError(f"{name} database has no matching Sklavenitis hub snapshot")
                     result = audit_capture(connection, args.capture, "sklavenitis",
                                            links_path=links.get(name))
-                    regions[name] = result, review_queue(connection, result)
+                    unclaimed = review_queue(connection, result)
+                    with_claims = review_queue(connection, result, include_claimed=True)
+                    seen = {(row["posokanei_id"], row["sku"], row["source_url"])
+                            for row in unclaimed}
+                    extra = [row for row in with_claims
+                             if (row["posokanei_id"], row["sku"], row["source_url"]) not in seen]
+                    regions[name] = result, unclaimed + extra
             summary, queue = combine_regional_audits(regions)
             if args.report:
                 args.report.parent.mkdir(parents=True, exist_ok=True)
@@ -194,7 +204,8 @@ def main(argv: list[str] | None = None) -> int:
                     columns = ("posokanei_id", "posokanei_name", "posokanei_price_cents", "sku",
                                "source_url", "title_score", "same_numeric_tokens",
                                "same_pack", "claimed_by_other_baseline_id",
-                               "duplicate_baseline_ids", "competing_candidate_ids",
+                               "claimed_baseline_ids", "duplicate_baseline_ids",
+                               "competing_candidate_ids",
                                "regions", "observations_json")
                     writer = csv.DictWriter(handle, fieldnames=columns)
                     writer.writeheader()
@@ -210,7 +221,16 @@ def main(argv: list[str] | None = None) -> int:
             result = probe_product(SourceHTTP(allowed_origin="www.sklavenitis.gr"), args.url)
             print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
-            serve(args.db, args.host, args.port)
+            region_dbs = _named_paths(args.region_db, set(HUBS))
+            if len({path.resolve() for path in [args.db, *region_dbs.values()]}) != 1 + len(region_dbs):
+                raise ValueError("Every served database path must be distinct")
+            if args.cors_origin:
+                origin = urlparse(args.cors_origin)
+                if (origin.scheme not in ("http", "https") or not origin.hostname
+                        or origin.path or origin.params or origin.query or origin.fragment
+                        or origin.username or origin.password):
+                    raise ValueError("CORS origin must be one exact HTTP(S) origin")
+            serve(args.db, args.host, args.port, region_dbs, args.cors_origin)
     except (OSError, SourceUnavailable, ValueError, sqlite3.Error) as exc:
         print(f"pricefeed: {exc}", file=sys.stderr)
         return 1
