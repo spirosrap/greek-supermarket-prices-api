@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS quotes (
   observed_at TEXT NOT NULL,
   available INTEGER NOT NULL,
   context TEXT NOT NULL,
+  manufacturer TEXT,
   PRIMARY KEY(snapshot_id, sku)
 );
 """
@@ -48,6 +49,9 @@ def open_db(path: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(path, timeout=15)
     connection.row_factory = sqlite3.Row
     connection.executescript(SCHEMA)
+    if "manufacturer" not in {row["name"] for row in connection.execute("PRAGMA table_info(quotes)")}:
+        connection.execute("ALTER TABLE quotes ADD COLUMN manufacturer TEXT")
+        connection.commit()
     return connection
 
 
@@ -90,11 +94,11 @@ def publish(connection: sqlite3.Connection, candidate: Candidate) -> int:
              candidate.requested_count, len(candidate.quotes)),
         )
         connection.executemany(
-            "INSERT INTO quotes(snapshot_id,retailer,sku,name,price_cents,currency,price_unit,source_url,observed_at,available,context) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO quotes(snapshot_id,retailer,sku,name,price_cents,currency,price_unit,source_url,observed_at,available,context,manufacturer) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             [(row.lastrowid, quote.retailer, quote.sku, quote.name, quote.price_cents,
               quote.currency, quote.price_unit, quote.source_url, quote.observed_at,
-              int(quote.available), quote.context)
+              int(quote.available), quote.context, quote.manufacturer)
              for quote in candidate.quotes],
         )
         connection.commit()
@@ -195,6 +199,7 @@ def quote_to_dict(row: sqlite3.Row) -> dict:
     item = {key: row[key] for key in ("retailer", "sku", "name", "price_cents", "currency", "price_unit",
                                       "source_url", "observed_at", "context")}
     item["available"] = bool(row["available"])
+    item["manufacturer"] = row["manufacturer"] if "manufacturer" in row.keys() else None
     return item
 
 

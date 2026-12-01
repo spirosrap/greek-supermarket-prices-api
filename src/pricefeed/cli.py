@@ -65,6 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     audit = sub.add_parser("audit-posokanei", help="Compare a local baseline capture with a saved retailer snapshot")
     audit.add_argument("capture", type=Path)
     audit.add_argument("--retailer", default="sklavenitis")
+    audit.add_argument("--baseline-retailer", help="Retailer identifier used by the comparison capture")
     audit.add_argument("--db", type=Path, default=Path(".local/prices.db"))
     audit.add_argument("--snapshot-id", type=int)
     audit.add_argument("--links", type=Path, help="CSV of reviewed accept/reject decisions for PosoKanei ID to retailer SKU pairs")
@@ -151,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "audit-posokanei":
             with closing(open_read_db(args.db)) as connection:
                 result = audit_capture(connection, args.capture, args.retailer,
-                                       args.snapshot_id, args.links)
+                                       args.snapshot_id, args.links, args.baseline_retailer)
                 queue = review_queue(connection, result) if args.review_queue else None
             if args.report:
                 args.report.parent.mkdir(parents=True, exist_ok=True)

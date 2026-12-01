@@ -32,7 +32,7 @@ from pricefeed.http import SourceHTTP, SourceUnavailable
 from pricefeed.regional import combine_regional_audits
 from pricefeed.sklavenitis import parse_product
 from pricefeed.sklavenitis_catalog import collect_sklavenitis, parse_listing_page
-from pricefeed.storage import compare_snapshots, latest, list_quotes, open_db, publish
+from pricefeed.storage import SCHEMA, compare_snapshots, latest, list_quotes, open_db, publish
 
 
 NOW = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -64,6 +64,7 @@ class FakeAB:
         self.product_ids = payload["variables"]["productCodes"]
         return {"data": {"products": {"products": [
             {"code": "10001", "name": "  Γάλα  ", "available": True,
+             "manufacturerName": "TEST BRAND",
              "price": {"value": 1.2, "currencyIso": "EUR", "unit": "Κομμάτι"}},
             {"code": "10002", "name": "Τυρί", "available": False,
              "price": {"value": 2.45, "currencyIso": "EUR", "unit": "Κιλό"}},
@@ -247,6 +248,7 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(set(source.product_ids), {"10001", "10002"})
         self.assertEqual([(q.name, q.price_cents, q.price_unit, q.available) for q in result.quotes],
                          [("Γάλα", 120, "Κομμάτι", True), ("Τυρί", 245, "Κιλό", False)])
+        self.assertEqual(result.quotes[0].manufacturer, "TEST BRAND")
 
     def test_full_ab_mode_requests_every_sitemap_product(self):
         result = collect_ab(FakeAB(), max_products=None, batch_size=2)
@@ -357,6 +359,51 @@ class StorageTests(unittest.TestCase):
                              (3, 1, 2, 1, 1, 1))
             self.assertFalse(result["baseline_identity_gate_passed"])
             self.assertEqual(result["unresolved"][0]["reason"], "no_conservative_title_match")
+
+    def test_posokanei_audit_accepts_a_distinct_baseline_retailer_code(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                  "storefront_sitemap_unverified", "ab:sitemap-all",
+                                  NOW, 1, 1, (Quote("ab", "12345", "Example 100g", 100,
+                                                  "EUR", "piece", "https://www.ab.gr/p/12345", NOW),)))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "ab_vasilopoulos", "products": [
+                {"id": "p1", "name": "Example 100g", "retailer_prices": [
+                    {"retailer": "ab_vasilopoulos", "price": 1.00}]},
+            ]}), encoding="utf-8")
+            result = audit_capture(db, capture, "ab", baseline_retailer="ab_vasilopoulos")
+            self.assertEqual(result["linked_products"], 1)
+            self.assertEqual(result["baseline_retailer"], "ab_vasilopoulos")
+
+    def test_ab_manufacturer_title_match_rejects_another_brand(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quotes = (Quote("ab", "12345", "Rice Basmati 500g", 130, "EUR", "piece",
+                            "https://www.ab.gr/p/12345", NOW, manufacturer="WORLD'S MARKET"),
+                      Quote("ab", "12346", "Pasta Twists 500g", 315, "EUR", "piece",
+                            "https://www.ab.gr/p/12346", NOW, manufacturer="OTHER BRAND"))
+            publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                  "storefront_sitemap_unverified", "ab:sitemap-all",
+                                  NOW, 2, 2, quotes))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "ab_vasilopoulos", "products": [
+                {"id": "p1", "name": "WORLD'S MARKET Rice Basmati 500g",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 1.30}]},
+                {"id": "p2", "name": "BALI Rice Basmati 500g",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 3.57}]},
+            ]}), encoding="utf-8")
+            result = audit_capture(db, capture, "ab", baseline_retailer="ab_vasilopoulos")
+            self.assertEqual(result["linked_products"], 1)
+            self.assertEqual(result["links"][0]["method"], "source_manufacturer_title")
+            self.assertEqual(result["unresolved"][0]["id"], "p2")
+
+    def test_open_db_adds_manufacturer_to_existing_quotes_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy.db"
+            with closing(sqlite3.connect(path)) as db:
+                db.executescript(SCHEMA.replace("  manufacturer TEXT,\n", ""))
+            with closing(open_db(path)) as db:
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(quotes)")}
+                self.assertIn("manufacturer", columns)
 
     def test_posokanei_audit_rejects_duplicate_baseline_claims(self):
         with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
