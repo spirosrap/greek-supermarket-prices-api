@@ -306,10 +306,13 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
     numbers = {sku: _numbers(row["name"]) for sku, row in available.items()}
     packs = {sku: _pack_signature(row["name"]) for sku, row in available.items()}
     inverted: dict[str, set[str]] = defaultdict(set)
+    ab_price_pack: dict[tuple[int, tuple], set[str]] = defaultdict(set)
     for sku, tokens in words.items():
         for token in tokens:
             if len(token) >= 4:
                 inverted[token].add(sku)
+        if audit["retailer"] == "ab" and packs[sku]:
+            ab_price_pack[(available[sku]["price_cents"], packs[sku])].add(sku)
     suggestions: list[dict] = []
     for product in audit["unresolved"]:
         baseline_words = _words(product["name"])
@@ -323,7 +326,7 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
         candidates: set[str] = set()
         for token in rare:
             candidates.update(inverted[token])
-        ranked: list[tuple[float, str, bool]] = []
+        ranked: list[tuple[float, str, bool, str]] = []
         normalized = " ".join(_words(product["name"]))
 
         def candidate_score(title: str) -> float:
@@ -352,18 +355,41 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
                 if fallback:
                     if (audit["retailer"] == "ab" and available[sku]["manufacturer"]
                             and same_price and (same_pack or same_numbers) and score >= 0.65):
-                        ranked.append((score, sku, lead_present))
+                        ranked.append((score, sku, lead_present, "title"))
                 elif score >= 0.5 or (same_pack and same_price and score >= 0.3):
-                    ranked.append((score, sku, lead_present))
+                    ranked.append((score, sku, lead_present, "title"))
 
         rank_candidates(False)
         if not ranked and audit["retailer"] == "ab":
             rank_candidates(True)
+        if not ranked and audit["retailer"] == "ab" and product.get("brand") and baseline_pack:
+            # A unique same-price/pack candidate with the same manufacturer is useful
+            # for review when title vocabulary diverges. It is never an identity link.
+            matches = ab_price_pack.get((product["price_cents"], baseline_pack), set())
+            if len(matches) == 1:
+                sku = next(iter(matches))
+                manufacturer = available[sku]["manufacturer"]
+                if (manufacturer and _keys(product["brand"])[0] == _keys(manufacturer)[0]
+                        and (product["id"], sku) not in rejected):
+                    score = max(candidate_score(available[sku]["name"]),
+                                candidate_score(search_names[sku]))
+                    ranked.append((round(score, 4), sku, not lead or lead in words[sku],
+                                   "brand_price_pack"))
+        if not ranked and audit["retailer"] == "ab" and baseline_pack:
+            matches = ab_price_pack.get((product["price_cents"], baseline_pack), set())
+            if len(matches) == 1:
+                sku = next(iter(matches))
+                if (product["id"], sku) not in rejected:
+                    score = max(candidate_score(available[sku]["name"]),
+                                candidate_score(search_names[sku]))
+                    if score >= 0.5:
+                        ranked.append((round(score, 4), sku, not lead or lead in words[sku],
+                                       "price_pack_title"))
         ranked.sort(key=lambda pair: (
             numbers[pair[1]] != baseline_numbers and not (
                 baseline_pack and packs[pair[1]] == baseline_pack),
             -pair[0], pair[1]))
-        for score, sku, lead_present in ranked[:per_product]:
+        for score, sku, lead_present, strategy in ranked[:per_product]:
             row = available[sku]
             suggestions.append({
                 "posokanei_id": product["id"], "posokanei_name": product["name"],
@@ -375,6 +401,7 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
                 "same_pack": bool(baseline_pack) and packs[sku] == baseline_pack,
                 "same_price": row["price_cents"] == product["price_cents"],
                 "lead_token_present": lead_present,
+                "candidate_strategy": strategy,
             })
     suggestions.sort(key=lambda row: (not (row["same_numeric_tokens"] or row["same_pack"]),
                                       -row["title_score"],
