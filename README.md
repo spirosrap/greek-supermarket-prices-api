@@ -11,7 +11,7 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
 | AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Two same-day full local runs matched; multi-day freshness and completeness remain unverified |
-| Sklavenitis | One public product page per explicit probe | Diagnostic only; no catalogue storage or API publication | 7,680 unique sitemap URLs; 24-page bounded sample parsed; weighted and unavailable cases checked separately |
+| Sklavenitis | One-page probe in this code; local category-page experiment | Diagnostic only; no catalogue stored in repo or served by API | 7,681 locally priced eMarket SKUs; 2,305 one-to-one PosoKanei title links, full identity coverage unresolved |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
 AB's own [robots file](https://www.ab.gr/robots.txt) currently permits the sitemap and storefront request used here. The [AB Eshop terms](https://www.ab.gr/termsConditions-shop) describe product and price presentation and AB's rights in its site content. This project stores price facts, product names, source links, and observation times; it does not copy retailer images or descriptions. The collector identifies itself, has a minimum request interval, stops on 403/429, and does not use accounts, rotating proxies, or browser fingerprint spoofing. Source access and reuse conditions need review before expanding collection or publishing a full data feed.
@@ -89,6 +89,8 @@ The [AB repeatability check](docs/AB_REPEATABILITY_2026-12-01.md) compares two f
 [The PosoKanei source-access review](docs/POSOKANEI_SOURCE_ACCESS_2026-12-01.md) records the published direct-feed and crawling model, what the consumer-facing API exposed during that comparison, and the unresolved reuse terms.
 
 [The second-source feasibility note](docs/SECOND_SOURCE_FEASIBILITY_2026-12-01.md) records a bounded inspection of Sklavenitis and MyMarket public discovery and pricing surfaces. Neither is connected to this API.
+
+[The Sklavenitis–PosoKanei cross-check](docs/SKLAVENITIS_POSOKANEI_CROSSCHECK_2026-12-01.md) records the current priced-product baseline, exact-title sample, mutable sitemap counts, and unresolved identity matches. A larger URL count does not establish that every PosoKanei product is covered.
 
 Run the offline test suite with:
 
