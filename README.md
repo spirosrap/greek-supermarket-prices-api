@@ -10,7 +10,7 @@ The existing Kalathi Timon refresh and PosoKanei-backed catalogue continue indep
 
 | Source | Method | Scope | Status |
 | --- | --- | --- | --- |
-| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Third same-day full local run saved 15,301 priced SKUs with manufacturer; 1,019 of 3,631 priced PosoKanei AB listings linked automatically, 1,477 with 458 additional local reviews, 2,154 unresolved; multi-day freshness and completeness remain unverified |
+| AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Third same-day full local run saved 15,301 priced SKUs with manufacturer; 1,019 of 3,631 priced PosoKanei AB listings linked automatically, 1,507 with 488 additional local reviews, 2,124 unresolved; multi-day freshness and completeness remain unverified |
 | Sklavenitis | Public product sitemap, category pages, and public region previews | Explicit full local passes; no production schedule | Five eMarket hubs saved 17,157 distinct priced SKUs in separate local databases; 3,328 of 6,111 PosoKanei priced listings conservatively linked in at least one hub after a focused review, 2,783 unresolved |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
@@ -141,6 +141,8 @@ The [AB repeatability check](docs/AB_REPEATABILITY_2026-12-01.md) compares two f
 [The AB text and transliteration follow-up](docs/AB_TEXT_TRANSLITERATION_REVIEW_2026-12-01.md) records 46 more reviewed links and a guarded review-queue change that exposes 54 previously hidden candidates without auto-linking them.
 
 [The AB brand and count review](docs/AB_BRAND_COUNT_REVIEW_2026-12-01.md) records 45 additional local identity links, two further review-only suggestion paths, and the remaining 2,154-listing gap.
+
+[The AB title and package follow-up](docs/AB_TITLE_PACKAGE_REVIEW_2026-12-01.md) records 30 more reviewed links, a rejected origin mismatch, and the remaining 2,124-listing gap.
 
 Run the offline test suite with:
 
