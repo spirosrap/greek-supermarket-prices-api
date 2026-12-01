@@ -10,9 +10,9 @@ import json
 from pathlib import Path
 import re
 import sqlite3
-import unicodedata
 
 from .storage import latest, snapshot_by_id
+from .text import words as _words
 
 
 # These manufacturers occur as an extra leading word in the Sklavenitis title.
@@ -22,15 +22,6 @@ SKLAVENITIS_EXTRA_PREFIXES = frozenset({
     "TASTY", "WELLA", "L'OREAL", "ΚΡΗΤΙΚΟΣ", "ΜΙΝΕΡΒΑ", "TOTTIS", "TSANOS",
     "ΤΣΑΤΣΑΡΩΝΑΚΗΣ", "ΠΗΓΕΣ", "ΓΙΩΤΗΣ",
 })
-
-
-def _words(value: str) -> list[str]:
-    value = unicodedata.normalize("NFD", value.casefold())
-    value = "".join(char for char in value if unicodedata.category(char) != "Mn")
-    value = value.replace("ς", "σ")
-    value = re.sub(r"(?<=\d)[χ×x](?=\d)", "x", value)
-    value = re.sub(r"(?<!\w)mε(?!\w)", "με", value)
-    return re.findall(r"[^\W_]+", value, flags=re.UNICODE)
 
 
 def _keys(value: str) -> tuple[str, str, tuple[str, ...], tuple[str, ...]]:

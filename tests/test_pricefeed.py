@@ -14,6 +14,7 @@ import tempfile
 import threading
 import unittest
 from urllib.error import HTTPError
+from urllib.parse import quote
 from urllib.request import urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -154,6 +155,18 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual((quotes["12345"].price_cents, quotes["12345"].price_unit,
                           quotes["12347"].price_cents, quotes["12347"].price_unit),
                          (188, "κιλό", 186, "συσκ."))
+
+    def test_sklavenitis_product_probe_accepts_colour_variant_sku(self):
+        product = {"sku": "1342866white", "unitDisplay": "τεμ.", "notBuyable": False,
+                   "stock": {"available": 24}}
+        event = {"event": "view_item", "ecommerce": {"currency": "EUR", "items": [
+            {"item_id": "1342866white", "item_name": "MR PENCIL Μολύβια Λευκά 6τεμ",
+             "price": 1.20}]}}
+        html = (f'<div data-plugin-product="{escape(json.dumps(product))}"></div>'
+                '<div class="price" data-price="1,20">1,20 €<span>/τεμ.</span></div>'
+                f'<script>window.dataLayer.push({json.dumps(event)});</script>').encode()
+        quote = parse_product(html, "https://www.sklavenitis.gr/chartopoleio/example/", NOW)
+        self.assertEqual((quote["sku"], quote["price_cents"]), ("1342866white", 120))
 
     def test_sklavenitis_listing_accepts_variant_sku(self):
         path = "/chartopoleio/molivia/mr-pencil-white-1342866/"
@@ -365,6 +378,41 @@ class StorageTests(unittest.TestCase):
 
 
 class ApiTests(unittest.TestCase):
+    def test_saved_quote_search_is_accent_insensitive_and_paginated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "prices.db"
+            quotes = tuple(Quote("sklavenitis", sku, name, 100, "EUR", "τεμ.",
+                                 f"https://www.sklavenitis.gr/test/{sku}/", NOW)
+                           for sku, name in (
+                               ("10001", "ΜΑΡΑΤΑ Κρουασάν Φράουλας 85g"),
+                               ("10002", "ELITE Φρυγανιές Σταρένιες 250g"),
+                               ("10003", "ΜΑΡΑΤΑ Μαρμελάδα Φράουλα 450g")))
+            with closing(open_db(db_path)) as db:
+                publish(db, Candidate("sklavenitis", "retailer_storefront",
+                                      "https://www.sklavenitis.gr/", "storefront_categories_unverified",
+                                      "sklavenitis:all-top-categories", NOW, 3, 3, quotes))
+            server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(db_path))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}/v1/quotes?retailer=sklavenitis"
+                with urlopen(base + "&q=" + quote("μαρατ φραουλ") + "&limit=1") as response:
+                    first = json.load(response)
+                self.assertEqual([x["sku"] for x in first["items"]], ["10001"])
+                self.assertEqual(first["next_cursor"], "10001")
+                with urlopen(base + "&q=" + quote("ΜΑΡΑΤ ΦΡΑΟΥΛ") + "&limit=1&cursor=10001") as response:
+                    second = json.load(response)
+                self.assertEqual([x["sku"] for x in second["items"]], ["10003"])
+                self.assertIsNone(second["next_cursor"])
+                with self.assertRaises(HTTPError) as invalid:
+                    urlopen(base + "&q=")
+                self.assertEqual(invalid.exception.code, 400)
+                invalid.exception.close()
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
     def test_read_api_exposes_scope_provenance_and_pagination(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "prices.db"
