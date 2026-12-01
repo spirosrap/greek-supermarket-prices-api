@@ -389,6 +389,7 @@ class StorageTests(unittest.TestCase):
                 {"id": "p1", "name": "WORLD'S MARKET Rice Basmati 500g",
                  "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 1.30}]},
                 {"id": "p2", "name": "BALI Rice Basmati 500g",
+                 "brand": "BALI",
                  "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 3.57}]},
             ]}), encoding="utf-8")
             result = audit_capture(db, capture, "ab", baseline_retailer="ab_vasilopoulos")
@@ -415,6 +416,48 @@ class StorageTests(unittest.TestCase):
             queue = review_queue(db, audit)
             self.assertEqual([row["sku"] for row in queue], ["12345"])
             self.assertEqual(queue[0]["retailer_manufacturer"], "ACME")
+            self.assertTrue(queue[0]["lead_token_present"])
+
+    def test_ab_review_queue_flags_parent_brand_fallback_as_unconfirmed(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quote = Quote("ab", "12345", "Pudding Chocolate 200g", 190, "EUR", "piece",
+                          "https://www.ab.gr/p/12345", NOW, manufacturer="VITALINE")
+            publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                  "storefront_sitemap_unverified", "ab:sitemap-all",
+                                  NOW, 1, 1, (quote,)))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "ab_vasilopoulos", "products": [
+                {"id": "p1", "name": "DELTA Vitaline Pudding Chocolate 200g",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 1.90}]},
+            ]}), encoding="utf-8")
+            audit = audit_capture(db, capture, "ab", baseline_retailer="ab_vasilopoulos")
+            self.assertEqual(audit["linked_products"], 0)
+            queue = review_queue(db, audit)
+            self.assertEqual([row["sku"] for row in queue], ["12345"])
+            self.assertFalse(queue[0]["lead_token_present"])
+
+    def test_ab_parent_brand_and_source_subbrand_match_exact_or_reordered_title(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quotes = (Quote("ab", "12345", "Pudding Chocolate 200g", 190, "EUR", "piece",
+                            "https://www.ab.gr/p/12345", NOW, manufacturer="VITALINE"),
+                      Quote("ab", "12346", "Pudding Vanilla 200g", 190, "EUR", "piece",
+                            "https://www.ab.gr/p/12346", NOW, manufacturer="VITALINE"))
+            publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                  "storefront_sitemap_unverified", "ab:sitemap-all",
+                                  NOW, 2, 2, quotes))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "ab_vasilopoulos", "products": [
+                {"id": "p1", "name": "DELTA Vitaline Pudding Chocolate 200g", "brand": "DELTA",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 1.90}]},
+                {"id": "p2", "name": "DELTA Vitaline Vanilla Pudding 200g", "brand": "DELTA",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 2.00}]},
+            ]}), encoding="utf-8")
+            audit = audit_capture(db, capture, "ab", baseline_retailer="ab_vasilopoulos")
+            self.assertEqual(audit["linked_products"], 2)
+            self.assertEqual({row["method"] for row in audit["links"]},
+                             {"parent_brand_manufacturer_title",
+                              "parent_brand_manufacturer_same_tokens"})
+            self.assertEqual(audit["different_price_count"], 1)
 
     def test_ab_saved_search_uses_manufacturer_and_keeps_brands_distinct(self):
         with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
