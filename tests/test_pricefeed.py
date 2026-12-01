@@ -515,6 +515,53 @@ class StorageTests(unittest.TestCase):
             self.assertEqual([row["sku"] for row in queue], ["12345"])
             self.assertFalse(queue[0]["lead_token_present"])
 
+    def test_ab_review_queue_strips_parent_brand_only_for_unconfirmed_suggestions(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quotes = (Quote("ab", "12345", "Ρύζι Basmati Ινδίας 500gr", 219, "EUR", "piece",
+                            "https://www.ab.gr/p/12345", NOW, manufacturer="3Α"),
+                      Quote("ab", "12346", "Φακές Χονδρές Εισαγωγής 500gr", 219, "EUR", "piece",
+                            "https://www.ab.gr/p/12346", NOW, manufacturer="3Α"),
+                      Quote("ab", "12347", "Ρύζι Basmati Ινδίας 500gr", 219, "EUR", "piece",
+                            "https://www.ab.gr/p/12347", NOW, manufacturer="OTHER"))
+            publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                  "storefront_sitemap_unverified", "ab:sitemap-all",
+                                  NOW, 3, 3, quotes))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "ab_vasilopoulos", "products": [
+                {"id": "p1", "name": "3 ΑΛΦΑ Ρύζι Basmati Ινδίας 500g", "brand": "3 αλφα",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 2.19}]},
+            ]}), encoding="utf-8")
+            audit = audit_capture(db, capture, "ab", baseline_retailer="ab_vasilopoulos")
+            self.assertEqual(audit["linked_products"], 0)
+            queue = review_queue(db, audit)
+            self.assertEqual([(row["sku"], row["candidate_strategy"]) for row in queue],
+                             [("12345", "brandless_price_pack")])
+
+    def test_ab_review_queue_suggests_count_based_product_without_auto_linking(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
+            quotes = (Quote("ab", "12345", "Σερβιέτες Ακράτειας Discreet Mini 20 Τεμάχια",
+                            419, "EUR", "piece", "https://www.ab.gr/p/12345", NOW,
+                            manufacturer="TENA"),
+                      Quote("ab", "12346", "Σερβιέτες Ακράτειας Discreet Mini 20 Τεμάχια",
+                            419, "EUR", "piece", "https://www.ab.gr/p/12346", NOW,
+                            manufacturer="OTHER"),
+                      Quote("ab", "12347", "Σερβιέτες Ακράτειας Discreet Mini 12 Τεμάχια",
+                            419, "EUR", "piece", "https://www.ab.gr/p/12347", NOW,
+                            manufacturer="TENA"))
+            publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                  "storefront_sitemap_unverified", "ab:sitemap-all",
+                                  NOW, 3, 3, quotes))
+            capture = Path(tmp) / "baseline.json"
+            capture.write_text(json.dumps({"retailer": "ab_vasilopoulos", "products": [
+                {"id": "p1", "name": "TENA Discreet Mini Σερβιέτα Ακράτειας 20τεμ", "brand": "TENA",
+                 "retailer_prices": [{"retailer": "ab_vasilopoulos", "price": 4.19}]},
+            ]}), encoding="utf-8")
+            audit = audit_capture(db, capture, "ab", baseline_retailer="ab_vasilopoulos")
+            self.assertEqual(audit["linked_products"], 0)
+            queue = review_queue(db, audit)
+            self.assertEqual([(row["sku"], row["candidate_strategy"]) for row in queue],
+                             [("12345", "count_price_brand")])
+
     def test_ab_parent_brand_and_source_subbrand_match_exact_or_reordered_title(self):
         with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
             quotes = (Quote("ab", "12345", "Pudding Chocolate 200g", 190, "EUR", "piece",
