@@ -2,43 +2,25 @@
 
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
 import sqlite3
-from urllib.parse import parse_qs, quote as url_quote, unquote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 from .storage import (get_quote, latest, latest_all, list_quotes, list_snapshots, search_quotes,
                       open_read_db, snapshot_by_id)
 from .identity import POSOKANEI_ID, load_identity_audit
+from .groups import GROUP_ID, ProductGroup, load_product_groups
 from .sklavenitis_catalog import HUBS
+from .source_ids import RETAILER, parse_source_product_id, source_quote
 from .text import words
 
 
-RETAILER = re.compile(r"^[a-z][a-z0-9_-]{1,39}$")
 IDENTITY_LINK = re.compile(r"/v1/identity-links/([a-z][a-z0-9_-]{1,39})/([0-9a-f]{32})")
-
-
-def source_quote(item: dict, region: str | None = None) -> dict:
-    """Give a saved retailer quote its own stable, region-scoped identity."""
-    return {**item, "source_product_id":
-            f"pf1:{item['retailer']}:{region or '_'}:{url_quote(item['sku'], safe='')}"}
-
-
-def parse_source_product_id(value: str) -> tuple[str, str | None, str]:
-    parts = value.split(":", 3)
-    if len(parts) != 4 or parts[0] != "pf1" or not RETAILER.fullmatch(parts[1]):
-        raise ValueError("Invalid source product ID")
-    region = None if parts[2] == "_" else parts[2]
-    if region is not None and region not in HUBS:
-        raise ValueError("Invalid source product region")
-    sku = unquote(parts[3])
-    if not sku or len(sku) > 120 or url_quote(sku, safe="") != parts[3]:
-        raise ValueError("Invalid source product SKU")
-    return parts[1], region, sku
 
 
 def _region_selection_valid(row: sqlite3.Row | None, region: str) -> bool:
@@ -64,11 +46,35 @@ def snapshot_info(row: sqlite3.Row) -> dict:
     }
 
 
+def group_quotes(group: ProductGroup,
+                 connections: dict[tuple[str, str | None], sqlite3.Connection]) -> list[dict] | None:
+    """Resolve a reviewed group only while its source identity evidence still agrees."""
+    items = []
+    for member in group.members:
+        connection = connections[(member.retailer, member.region)]
+        snapshot = latest(connection, member.retailer)
+        if snapshot is None or (member.region and
+                                not _region_selection_valid(snapshot, member.region)):
+            return None
+        quote = get_quote(connection, snapshot["id"], member.sku)
+        if (quote is None or quote["name"] != member.name
+                or quote["source_url"] != member.source_url
+                or quote["manufacturer"] != member.manufacturer):
+            return None
+        info = snapshot_info(snapshot)
+        if member.region:
+            info["region"] = member.region
+        items.append({"source_product_id": member.source_product_id,
+                      "snapshot": info, "quote": source_quote(quote, member.region)})
+    return items
+
+
 def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
                  cors_origin: str | None = None,
                  required_snapshots: dict[str, str] | None = None,
                  identity_audits: dict[str, Path] | None = None,
-                 region_identity_audits: dict[str, Path] | None = None):
+                 region_identity_audits: dict[str, Path] | None = None,
+                 product_groups_path: Path | None = None):
     region_dbs = dict(region_dbs or {})
     required_snapshots = dict(required_snapshots or {})
     identity_audits = dict(identity_audits or {})
@@ -97,6 +103,11 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
                     snapshot_by_id(connection, "sklavenitis", audit.snapshot_id), region):
                 raise ValueError("Regional identity audit has the wrong hub snapshot")
             audits[("sklavenitis", region)] = audit
+    group_index = load_product_groups(product_groups_path) if product_groups_path else None
+    if group_index and any(member.region and
+                           (member.retailer != "sklavenitis" or member.region not in region_dbs)
+                           for group in group_index.groups.values() for member in group.members):
+        raise ValueError("Product group needs a configured Sklavenitis region database")
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "Pricefeed/0.1"
@@ -106,7 +117,7 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store" if self.path.startswith(
-                ("/readyz", "/v1/identity-links"))
+                ("/readyz", "/v1/identity-links", "/v1/product-groups"))
                              else "private, max-age=60")
             if cors_origin:
                 self.send_header("Vary", "Origin")
@@ -155,6 +166,21 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
                                        "kind": "identity_audit", "state": state,
                                        "snapshot_id": audit.snapshot_id,
                                        "linked_products": len(audit.links)})
+                    if group_index:
+                        sources = {(member.retailer, member.region)
+                                   for group in group_index.groups.values()
+                                   for member in group.members}
+                        with ExitStack() as stack:
+                            connections = {
+                                source: stack.enter_context(closing(open_read_db(
+                                    region_dbs[source[1]] if source[1] else db_path)))
+                                for source in sources
+                            }
+                            invalid = sum(group_quotes(group, connections) is None
+                                          for group in group_index.groups.values())
+                        checks.append({"kind": "product_groups", "state": "ready" if not invalid
+                                       else "needs_review", "group_count": len(group_index.groups),
+                                       "needs_review_count": invalid})
                     ready = bool(required_snapshots or region_dbs) and all(
                         check["state"] == "ready" for check in checks)
                     self.respond(200 if ready else 503,
@@ -177,6 +203,35 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
                     if region_dbs:
                         body["regional_snapshots"] = regional
                     self.respond(200, body)
+                    return
+                if parsed.path == "/v1/product-groups":
+                    if group_index is None:
+                        self.respond(404, {"error": "product_groups_not_configured"})
+                        return
+                    ids, source_ids = params.get("id", []), params.get("source_product_id", [])
+                    if (len(ids) + len(source_ids) != 1 or
+                            (ids and not GROUP_ID.fullmatch(ids[0]))):
+                        raise ValueError("Specify one group or source product ID")
+                    if source_ids:
+                        parse_source_product_id(source_ids[0])
+                    group_id = ids[0] if ids else group_index.by_source.get(source_ids[0])
+                    group = group_index.groups.get(group_id) if group_id else None
+                    if group is None:
+                        self.respond(404, {"error": "product_group_not_found"})
+                        return
+                    with ExitStack() as stack:
+                        connections = {
+                            (member.retailer, member.region): stack.enter_context(closing(
+                                open_read_db(region_dbs[member.region] if member.region else db_path)))
+                            for member in group.members
+                        }
+                        items = group_quotes(group, connections)
+                    if items is None:
+                        self.respond(503, {"error": "product_group_needs_review"})
+                    else:
+                        self.respond(200, {"group_id": group.group_id,
+                                           "evidence_note": group.evidence_note,
+                                           "members": items})
                     return
                 region_values = params.get("region")
                 region = None
@@ -363,14 +418,16 @@ def serve(db_path: Path, host: str = "127.0.0.1", port: int = 8765,
           region_dbs: dict[str, Path] | None = None, cors_origin: str | None = None,
           required_snapshots: dict[str, str] | None = None,
           identity_audits: dict[str, Path] | None = None,
-          region_identity_audits: dict[str, Path] | None = None) -> None:
+          region_identity_audits: dict[str, Path] | None = None,
+          product_groups_path: Path | None = None) -> None:
     for region, path in (region_dbs or {}).items():
         with closing(open_read_db(path)) as connection:
             if not _region_selection_valid(latest(connection, "sklavenitis"), region):
                 raise ValueError(f"{region} database has no matching Sklavenitis hub snapshot")
     server = ThreadingHTTPServer((host, port),
                                  make_handler(db_path, region_dbs, cors_origin, required_snapshots,
-                                              identity_audits, region_identity_audits))
+                                              identity_audits, region_identity_audits,
+                                              product_groups_path))
     print(f"Serving read-only pilot API on http://{host}:{server.server_port}", flush=True)
     try:
         server.serve_forever()
