@@ -209,9 +209,41 @@ def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
                         self.respond(404, {"error": "product_groups_not_configured"})
                         return
                     ids, source_ids = params.get("id", []), params.get("source_product_id", [])
-                    if (len(ids) + len(source_ids) != 1 or
-                            (ids and not GROUP_ID.fullmatch(ids[0]))):
-                        raise ValueError("Specify one group or source product ID")
+                    if len(ids) + len(source_ids) > 1 or (ids and not GROUP_ID.fullmatch(ids[0])):
+                        raise ValueError("Specify at most one group or source product ID")
+                    if not ids and not source_ids:
+                        try:
+                            limit = int(params.get("limit", ["50"])[0])
+                        except ValueError:
+                            limit = 0
+                        cursor_values = params.get("cursor", [""])
+                        if (not 1 <= limit <= 100 or len(cursor_values) != 1 or
+                                cursor_values[0] and not GROUP_ID.fullmatch(cursor_values[0])):
+                            raise ValueError("Invalid product group page")
+                        page, next_cursor = group_index.page(limit, cursor_values[0])
+                        sources = {(member.retailer, member.region)
+                                   for group in page for member in group.members}
+                        with ExitStack() as stack:
+                            connections = {
+                                source: stack.enter_context(closing(open_read_db(
+                                    region_dbs[source[1]] if source[1] else db_path)))
+                                for source in sources
+                            }
+                            items = []
+                            for group in page:
+                                quotes = group_quotes(group, connections)
+                                item = {"group_id": group.group_id,
+                                        "evidence_note": group.evidence_note,
+                                        "state": "ready" if quotes is not None else "needs_review"}
+                                if quotes is None:
+                                    item["source_product_ids"] = [member.source_product_id
+                                                                  for member in group.members]
+                                else:
+                                    item["members"] = quotes
+                                items.append(item)
+                        self.respond(200, {"items": items, "next_cursor": next_cursor,
+                                           "group_count": len(group_index.groups)})
+                        return
                     if source_ids:
                         parse_source_product_id(source_ids[0])
                     group_id = ids[0] if ids else group_index.by_source.get(source_ids[0])

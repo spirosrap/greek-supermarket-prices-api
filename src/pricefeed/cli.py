@@ -15,6 +15,8 @@ from .ab import collect_ab
 from .api import serve, snapshot_info
 from .coverage import audit_capture, review_queue
 from .feed import import_csv
+from .group_review import QUEUE_COLUMNS, group_review_queue, read_group_rejections
+from .groups import load_product_groups
 from .http import SourceHTTP, SourceUnavailable
 from .regional import combine_regional_audits
 from .sklavenitis import probe_product
@@ -82,6 +84,17 @@ def main(argv: list[str] | None = None) -> int:
     regional.add_argument("--report", type=Path, help="Write local summary and review queue as JSON")
     regional.add_argument("--review-queue", type=Path, help="Write unconfirmed cross-region suggestions as CSV")
     regional.add_argument("--require-complete", action="store_true")
+    group_review = sub.add_parser("review-groups",
+                                  help="Write unconfirmed AB/Sklavenitis product-group review candidates")
+    group_review.add_argument("--ab-db", type=Path, required=True)
+    group_review.add_argument("--skl-db", type=Path, required=True)
+    group_review.add_argument("--region", choices=sorted(HUBS), required=True)
+    group_review.add_argument("--groups", type=Path,
+                              help="Existing accepted product groups to exclude")
+    group_review.add_argument("--rejections", type=Path,
+                              help="Reviewed rejected source-ID pairs to exclude")
+    group_review.add_argument("--output", type=Path, required=True,
+                              help="Write unconfirmed candidate pairs as CSV")
     probe = sub.add_parser("probe-sklavenitis", help="Inspect one public product page without saving it")
     probe.add_argument("url")
     server = sub.add_parser("serve", help="Serve saved snapshots; never contacts a retailer")
@@ -231,6 +244,19 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "probe-sklavenitis":
             result = probe_product(SourceHTTP(allowed_origin="www.sklavenitis.gr"), args.url)
             print(json.dumps(result, ensure_ascii=False, indent=2))
+        elif args.command == "review-groups":
+            if args.ab_db.resolve() == args.skl_db.resolve():
+                raise ValueError("Group review needs distinct retailer databases")
+            groups = load_product_groups(args.groups) if args.groups else None
+            rejected = read_group_rejections(args.rejections, args.region)
+            with closing(open_read_db(args.ab_db)) as ab_db, closing(open_read_db(args.skl_db)) as skl_db:
+                summary, rows = group_review_queue(ab_db, skl_db, args.region, groups, rejected)
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            with args.output.open("w", encoding="utf-8", newline="") as handle:
+                writer = csv.DictWriter(handle, fieldnames=QUEUE_COLUMNS)
+                writer.writeheader()
+                writer.writerows(rows)
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
         else:
             region_dbs = _named_paths(args.region_db, set(HUBS))
             required_snapshots = {}

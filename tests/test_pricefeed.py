@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import closing
 from contextlib import redirect_stderr
 from contextlib import redirect_stdout
+import csv
 from datetime import datetime, timedelta, timezone
 from dataclasses import replace
 from gzip import compress
@@ -28,6 +29,7 @@ from pricefeed.api import make_handler, parse_source_product_id, serve, source_q
 from pricefeed.cli import main
 from pricefeed.coverage import _keys, _numbers, _pack_signature, audit_capture, review_queue
 from pricefeed.feed import import_csv
+from pricefeed.group_review import group_review_queue, read_group_rejections
 from pricefeed.groups import load_product_groups
 from pricefeed.http import SourceHTTP, SourceUnavailable
 from pricefeed.regional import combine_regional_audits
@@ -284,6 +286,68 @@ class AdapterTests(unittest.TestCase):
 
 
 class StorageTests(unittest.TestCase):
+    def test_group_review_queue_excludes_accepted_rejected_and_ambiguous_pairs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ab_path, skl_path = root / "ab.db", root / "skl.db"
+            ab_products = [("1", "Pasta 500g"), ("2", "Rice 1kg"),
+                           ("3", "Sugar 500g"), ("4", "Milk"),
+                           ("5", "Jam 300g"), ("6", "Jam 300g")]
+            skl_products = [("11", "Brand Pasta 500g"), ("12", "Brand Rice 1kg"),
+                            ("13", "Brand Sugar 500g"), ("14", "Brand Milk"),
+                            ("15", "Brand Jam 300g")]
+            ab_quotes = tuple(Quote("ab", sku, name, 100, "EUR", "piece",
+                                    f"https://www.ab.gr/p/{sku}", NOW,
+                                    manufacturer="Brand") for sku, name in ab_products)
+            skl_quotes = tuple(Quote("sklavenitis", sku, name, 199, "EUR", "piece",
+                                     f"https://www.sklavenitis.gr/p/{sku}", NOW)
+                               for sku, name in skl_products)
+            with closing(open_db(ab_path)) as db:
+                publish(db, Candidate("ab", "retailer_storefront", "https://www.ab.gr/",
+                                      "full", "ab:sitemap-all", NOW, 6, 6, ab_quotes))
+            with closing(open_db(skl_path)) as db:
+                publish(db, Candidate("sklavenitis", "retailer_storefront",
+                                      "https://www.sklavenitis.gr/", "full",
+                                      "sklavenitis:hub:attica", NOW, 5, 5, skl_quotes))
+            group_path = root / "groups.json"
+            group_path.write_text(json.dumps({"groups": [{
+                "group_id": "pg1_" + "a" * 32, "evidence_note": "Reviewed fixture",
+                "members": [
+                    {"source_product_id": "pf1:ab:_:1", "name": "Pasta 500g",
+                     "manufacturer": "Brand", "source_url": "https://www.ab.gr/p/1"},
+                    {"source_product_id": "pf1:sklavenitis:attica:11",
+                     "name": "Brand Pasta 500g", "manufacturer": None,
+                     "source_url": "https://www.sklavenitis.gr/p/11"},
+                ],
+            }]}), encoding="utf-8")
+            rejection_path = root / "rejections.csv"
+            rejection_path.write_text(
+                "ab_source_product_id,skl_source_product_id,note\n"
+                "pf1:ab:_:2,pf1:sklavenitis:attica:12,Reviewed as different products\n",
+                encoding="utf-8")
+            with closing(open_db(ab_path)) as ab_db, closing(open_db(skl_path)) as skl_db:
+                summary, rows = group_review_queue(
+                    ab_db, skl_db, "attica", load_product_groups(group_path),
+                    read_group_rejections(rejection_path, "attica"))
+            self.assertEqual(summary["strict_packaged_candidates"], 3)
+            self.assertEqual(summary["already_grouped"], 1)
+            self.assertEqual(summary["rejected_candidates"], 1)
+            self.assertEqual(summary["pending_review"], 1)
+            self.assertEqual([(row["ab_sku"], row["skl_sku"]) for row in rows],
+                             [("3", "13")])
+            self.assertNotEqual(rows[0]["ab_price_cents"], rows[0]["skl_price_cents"])
+            with self.assertRaises(ValueError):
+                read_group_rejections(rejection_path, "patras")
+            output_path = root / "queue.csv"
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(["review-groups", "--ab-db", str(ab_path),
+                                       "--skl-db", str(skl_path), "--region", "attica",
+                                       "--groups", str(group_path), "--rejections",
+                                       str(rejection_path), "--output", str(output_path)]), 0)
+            self.assertEqual(json.loads(output.getvalue())["pending_review"], 1)
+            with output_path.open(newline="", encoding="utf-8") as handle:
+                self.assertEqual([row["ab_sku"] for row in csv.DictReader(handle)], ["3"])
+
     def test_sklavenitis_cli_rejects_mixed_hub_before_source_requests(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "prices.db"
@@ -892,13 +956,16 @@ class ApiTests(unittest.TestCase):
                 publish(db, candidate(3))
             regional_quote = Quote("sklavenitis", "12345", "Example 100g", 145, "EUR", "τεμ.",
                                    "https://www.sklavenitis.gr/a/b/", NOW)
+            second_quote = Quote("sklavenitis", "12346", "Other 200g", 275, "EUR", "τεμ.",
+                                 "https://www.sklavenitis.gr/a/c/", NOW)
             regional_candidate = Candidate("sklavenitis", "retailer_storefront",
                                            "https://www.sklavenitis.gr/",
                                            "storefront_categories_unverified", "sklavenitis:hub:patras",
-                                           NOW, 1, 1, (regional_quote,))
+                                           NOW, 2, 2, (regional_quote, second_quote))
             with closing(open_db(region_db)) as db:
                 publish(db, regional_candidate)
             group_id = "pg1_" + "a" * 32
+            second_group_id = "pg1_" + "b" * 32
             groups_path.write_text(json.dumps({"groups": [{
                 "group_id": group_id,
                 "evidence_note": "Synthetic reviewed fixture for group serving behavior",
@@ -909,6 +976,17 @@ class ApiTests(unittest.TestCase):
                     {"source_product_id": "pf1:sklavenitis:patras:12345",
                      "name": "Example 100g", "manufacturer": None,
                      "source_url": "https://www.sklavenitis.gr/a/b/"},
+                ],
+            }, {
+                "group_id": second_group_id,
+                "evidence_note": "Second synthetic reviewed fixture",
+                "members": [
+                    {"source_product_id": "pf1:ab:_:10001", "name": "Item 1",
+                     "manufacturer": None,
+                     "source_url": "https://www.ab.gr/el/eshop/example/p/10001"},
+                    {"source_product_id": "pf1:sklavenitis:patras:12346",
+                     "name": "Other 200g", "manufacturer": None,
+                     "source_url": "https://www.sklavenitis.gr/a/c/"},
                 ],
             }]}), encoding="utf-8")
             same_retailer = json.loads(groups_path.read_text(encoding="utf-8"))
@@ -931,6 +1009,17 @@ class ApiTests(unittest.TestCase):
                 self.assertEqual(group["group_id"], group_id)
                 self.assertEqual([x["quote"]["price_cents"] for x in group["members"]],
                                  [100, 145])
+                with urlopen(base + "/v1/product-groups?limit=1") as response:
+                    first_page = json.load(response)
+                self.assertEqual(first_page["group_count"], 2)
+                self.assertEqual([item["group_id"] for item in first_page["items"]], [group_id])
+                self.assertEqual(first_page["next_cursor"], group_id)
+                with urlopen(base + "/v1/product-groups?limit=1&cursor=" + group_id) as response:
+                    second_page = json.load(response)
+                self.assertEqual([item["group_id"] for item in second_page["items"]],
+                                 [second_group_id])
+                self.assertIsNone(second_page["next_cursor"])
+                self.assertEqual(second_page["items"][0]["state"], "ready")
                 with urlopen(base + "/readyz") as response:
                     ready = json.load(response)
                 self.assertEqual(ready["checks"][-1]["state"], "ready")
@@ -947,7 +1036,8 @@ class ApiTests(unittest.TestCase):
                 with closing(open_db(region_db)) as db:
                     publish(db, replace(regional_candidate,
                                         quotes=(replace(regional_quote,
-                                                        name="Different product 100g"),)))
+                                                        name="Different product 100g"),
+                                                second_quote)))
                 with self.assertRaises(HTTPError) as outdated:
                     urlopen(base + f"/v1/product-groups?id={group_id}")
                 self.assertEqual(outdated.exception.code, 503)
@@ -959,6 +1049,10 @@ class ApiTests(unittest.TestCase):
                     checks = json.load(readiness.exception)["checks"]
                 self.assertEqual(checks[-1]["state"], "needs_review")
                 self.assertEqual(checks[-1]["needs_review_count"], 1)
+                with urlopen(base + "/v1/product-groups?limit=1") as response:
+                    stale_page = json.load(response)
+                self.assertEqual(stale_page["items"][0]["state"], "needs_review")
+                self.assertNotIn("members", stale_page["items"][0])
                 with urlopen(base + "/v1/quotes?retailer=sklavenitis&region=patras") as response:
                     self.assertEqual(response.status, 200)
             finally:

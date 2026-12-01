@@ -121,6 +121,18 @@ pricefeed serve --db .local/ab-full.db --require-snapshot ab=ab:sitemap-all \
   --product-groups .local/product-groups.json
 ```
 
+Generate a retailer-only, **unconfirmed** AB/Sklavenitis review queue from saved snapshots:
+
+```bash
+pricefeed review-groups --ab-db .local/ab-full.db \
+  --skl-db .local/skl-attica.db --region attica \
+  --groups .local/product-groups.json \
+  --rejections .local/group-rejections.csv \
+  --output .local/group-review-queue.csv
+```
+
+`--groups` and `--rejections` are optional. A rejection CSV has columns `ab_source_product_id,skl_source_product_id,note`; its note records why a person rejected that pair. The queue includes only one-to-one normalized manufacturer/title matches with an equal explicit mass or volume pack, and excludes accepted or rejected pairs. These checks select work for review; they never create a product group. Each row has both retailer URLs, names, SKUs, prices, and source product IDs. Review the current product pages and pack/variant evidence before adding a group to the local JSON file. The command reads the databases without updating them or contacting a retailer.
+
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /healthz` | Process health |
@@ -138,6 +150,7 @@ pricefeed serve --db .local/ab-full.db --require-snapshot ab=ab:sitemap-all \
 | `GET /v1/identity-links?retailer=sklavenitis&region=patras` | Confirmed links for one audited hub |
 | `GET /v1/product-groups?id=pg1_<hex>` | Current retailer quotes in one explicitly reviewed group |
 | `GET /v1/product-groups?source_product_id=<encoded ID>` | Find the reviewed group containing one source product |
+| `GET /v1/product-groups?limit=50&cursor=` | Page through reviewed groups by group ID, up to 100 per page; each item reports `ready` or `needs_review` |
 Add `snapshot_id=<id>` to either quotes endpoint to read a past snapshot. The ID must belong to the requested retailer. History pagination returns `next_before_id`; `null` ends the list. Historical quotes retain their original observation time and can be stale.
 
 Identity-link responses include the audit method and a `reviewed` flag, plus the retailer quote from the pinned snapshot. Algorithmic conservative links remain distinguishable from manually reviewed links. `identity_coverage` reports linked and unresolved priced PosoKanei IDs; it does not imply that unresolved products are absent from the retailer. Identity links are intentionally current-snapshot only and are not an automatic merge of AB and Sklavenitis products.
