@@ -230,7 +230,8 @@ def audit_capture(connection: sqlite3.Connection, capture: Path, retailer: str,
     }
 
 
-def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int = 3) -> list[dict]:
+def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int = 3,
+                 include_claimed: bool = False) -> list[dict]:
     """Rank possible links for human review; these never count as confirmed coverage."""
     if not 1 <= per_product <= 10:
         raise ValueError("Review queue needs between one and ten suggestions per product")
@@ -240,7 +241,7 @@ def review_queue(connection: sqlite3.Connection, audit: dict, per_product: int =
     ).fetchall()
     claimed = {row["retailer_sku"] for row in audit["links"]}
     rejected = {(row["posokanei_id"], row["sku"]) for row in audit["rejected_pairs"]}
-    available = {row["sku"]: row for row in source if row["sku"] not in claimed}
+    available = {row["sku"]: row for row in source if include_claimed or row["sku"] not in claimed}
     words = {sku: set(_words(row["name"])) for sku, row in available.items()}
     numbers = {sku: _numbers(row["name"]) for sku, row in available.items()}
     packs = {sku: _pack_signature(row["name"]) for sku, row in available.items()}

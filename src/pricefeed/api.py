@@ -13,10 +13,22 @@ from urllib.parse import parse_qs, urlparse
 
 from .storage import (get_quote, latest, latest_all, list_quotes, list_snapshots, search_quotes,
                       open_read_db, snapshot_by_id)
+from .sklavenitis_catalog import HUBS
 from .text import words
 
 
 RETAILER = re.compile(r"^[a-z][a-z0-9_-]{1,39}$")
+
+
+def _region_selection_valid(row: sqlite3.Row | None, region: str) -> bool:
+    if row is None:
+        return False
+    keys = {f"sklavenitis:hub:{region}"}
+    if region == "attica":
+        keys.add("sklavenitis:all-top-categories")
+    return row["retailer"] == "sklavenitis" and row["selection_key"] in keys
+
+
 def snapshot_info(row: sqlite3.Row) -> dict:
     observed = datetime.fromisoformat(row["observed_at"].replace("Z", "+00:00"))
     age = max(0, int((datetime.now(timezone.utc) - observed).total_seconds()))
@@ -31,7 +43,12 @@ def snapshot_info(row: sqlite3.Row) -> dict:
     }
 
 
-def make_handler(db_path: Path):
+def make_handler(db_path: Path, region_dbs: dict[str, Path] | None = None,
+                 cors_origin: str | None = None):
+    region_dbs = dict(region_dbs or {})
+    if set(region_dbs) - set(HUBS):
+        raise ValueError("Unknown Sklavenitis public region")
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "Pricefeed/0.1"
 
@@ -39,8 +56,11 @@ def make_handler(db_path: Path):
             payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "public, max-age=60")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cache-Control", "private, max-age=60")
+            if cors_origin:
+                self.send_header("Vary", "Origin")
+            if cors_origin and self.headers.get("Origin") == cors_origin:
+                self.send_header("Access-Control-Allow-Origin", cors_origin)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -52,15 +72,62 @@ def make_handler(db_path: Path):
                 self.respond(200, {"status": "ok"})
                 return
             try:
-                with closing(open_read_db(db_path)) as connection:
-                    self.route(parsed.path, parse_qs(parsed.query, max_num_fields=10,
-                                                     keep_blank_values=True), connection)
+                params = parse_qs(parsed.query, max_num_fields=10, keep_blank_values=True)
+                if parsed.path == "/v1/status":
+                    with closing(open_read_db(db_path)) as connection:
+                        snapshots = [snapshot_info(row) for row in latest_all(connection)
+                                     if row["retailer"] != "sklavenitis" or not region_dbs]
+                    regional = []
+                    for region, path in sorted(region_dbs.items()):
+                        with closing(open_read_db(path)) as connection:
+                            row = latest(connection, "sklavenitis")
+                            if not _region_selection_valid(row, region):
+                                self.respond(503, {"error": "region_unavailable"})
+                                return
+                            regional.append({**snapshot_info(row), "region": region})
+                    body = {"status": "pilot" if snapshots or regional else "empty",
+                            "retailers": snapshots}
+                    if region_dbs:
+                        body["regional_snapshots"] = regional
+                    self.respond(200, body)
+                    return
+                region_values = params.get("region")
+                region = None
+                if region_values is not None:
+                    if len(region_values) != 1 or region_values[0] not in region_dbs:
+                        raise ValueError("Invalid region")
+                    region = region_values[0]
+                item_match = re.fullmatch(
+                    r"/v1/quotes/([a-z][a-z0-9_-]{1,39})/([a-zA-Z0-9_.-]{1,120})",
+                    parsed.path)
+                retailer = (item_match.group(1) if item_match else
+                            params.get("retailer", [""])[0] if parsed.path in
+                            ("/v1/quotes", "/v1/snapshots") else None)
+                if retailer == "sklavenitis" and region_dbs and region is None:
+                    self.respond(400, {"error": "region_required"})
+                    return
+                if region is not None and retailer != "sklavenitis":
+                    raise ValueError("Region only applies to Sklavenitis")
+                with closing(open_read_db(region_dbs[region] if region else db_path)) as connection:
+                    if region and not _region_selection_valid(latest(connection, "sklavenitis"), region):
+                        self.respond(503, {"error": "region_unavailable"})
+                        return
+                    self.route(parsed.path, params, connection, region)
             except ValueError:
                 self.respond(400, {"error": "invalid_query"})
-            except sqlite3.Error:
+            except (sqlite3.Error, OSError):
                 self.respond(503, {"error": "storage_unavailable"})
 
-        def route(self, path: str, params: dict, connection: sqlite3.Connection) -> None:
+        def route(self, path: str, params: dict, connection: sqlite3.Connection,
+                  region: str | None = None) -> None:
+            def info(row: sqlite3.Row) -> dict:
+                result = snapshot_info(row)
+                if region:
+                    if not _region_selection_valid(row, region):
+                        raise sqlite3.DatabaseError("Regional snapshot selection changed")
+                    result["region"] = region
+                return result
+
             def positive_id(name: str) -> int | None:
                 raw = params.get(name, [None])
                 if len(raw) != 1 or (raw[0] is not None and
@@ -68,10 +135,6 @@ def make_handler(db_path: Path):
                     raise ValueError("Invalid snapshot ID")
                 return int(raw[0]) if raw[0] is not None else None
 
-            if path == "/v1/status":
-                snapshots = [snapshot_info(row) for row in latest_all(connection)]
-                self.respond(200, {"status": "pilot" if snapshots else "empty", "retailers": snapshots})
-                return
             if path == "/v1/snapshots":
                 retailer = params.get("retailer", [""])[0]
                 try:
@@ -83,7 +146,7 @@ def make_handler(db_path: Path):
                     raise ValueError("Invalid query")
                 rows, next_before_id = list_snapshots(connection, retailer, limit, before_id)
                 self.respond(200, {"retailer": retailer,
-                                   "items": [snapshot_info(row) for row in rows],
+                                   "items": [info(row) for row in rows],
                                    "next_before_id": next_before_id})
                 return
             if path == "/v1/quotes":
@@ -114,7 +177,7 @@ def make_handler(db_path: Path):
                 else:
                     items, next_cursor = search_quotes(connection, snapshot["id"],
                                                        query_values[0], limit, cursor)
-                body = {"snapshot": snapshot_info(snapshot), "items": items,
+                body = {"snapshot": info(snapshot), "items": items,
                         "next_cursor": next_cursor}
                 if query_values is not None:
                     body["query"] = query_values[0].strip()
@@ -127,7 +190,7 @@ def make_handler(db_path: Path):
                             else latest(connection, match.group(1)))
                 item = get_quote(connection, snapshot["id"], match.group(2)) if snapshot else None
                 if item:
-                    self.respond(200, {"snapshot": snapshot_info(snapshot), "item": item})
+                    self.respond(200, {"snapshot": info(snapshot), "item": item})
                 else:
                     self.respond(404, {"error": "quote_not_found"})
                 return
@@ -136,8 +199,13 @@ def make_handler(db_path: Path):
     return Handler
 
 
-def serve(db_path: Path, host: str = "127.0.0.1", port: int = 8765) -> None:
-    server = ThreadingHTTPServer((host, port), make_handler(db_path))
+def serve(db_path: Path, host: str = "127.0.0.1", port: int = 8765,
+          region_dbs: dict[str, Path] | None = None, cors_origin: str | None = None) -> None:
+    for region, path in (region_dbs or {}).items():
+        with closing(open_read_db(path)) as connection:
+            if not _region_selection_valid(latest(connection, "sklavenitis"), region):
+                raise ValueError(f"{region} database has no matching Sklavenitis hub snapshot")
+    server = ThreadingHTTPServer((host, port), make_handler(db_path, region_dbs, cors_origin))
     print(f"Serving read-only pilot API on http://{host}:{server.server_port}", flush=True)
     try:
         server.serve_forever()

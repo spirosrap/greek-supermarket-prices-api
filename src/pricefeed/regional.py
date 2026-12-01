@@ -83,22 +83,26 @@ def combine_regional_audits(regions: dict[str, tuple[dict, list[dict]]]) -> tupl
     claimed_skus = defaultdict(set)
     for product_id, links in confirmed.items():
         for link in links:
-            claimed_skus[link["sku"]].add(product_id)
+            claimed_skus[(link["region"], link["sku"])].add(product_id)
     queue_out = []
     for candidate in suggestions.values():
         product_id = candidate["posokanei_id"]
         if product_id in confirmed:
             continue
-        candidate["claimed_by_other_baseline_id"] = bool(
-            claimed_skus[candidate["sku"]] - {product_id})
+        candidate["claimed_baseline_ids"] = sorted(set().union(*(
+            claimed_skus[(item["region"], candidate["sku"])]
+            for item in candidate["observations"])) - {product_id})
+        candidate["claimed_by_other_baseline_id"] = bool(candidate["claimed_baseline_ids"])
         candidate["duplicate_baseline_ids"] = baseline_siblings.get(product_id, [])
         queue_out.append(candidate)
-    candidate_claims: dict[str, set[str]] = defaultdict(set)
+    candidate_claims: dict[tuple[str, str], set[str]] = defaultdict(set)
     for row in queue_out:
-        candidate_claims[row["sku"]].add(row["posokanei_id"])
+        for item in row["observations"]:
+            candidate_claims[(item["region"], row["sku"])].add(row["posokanei_id"])
     for row in queue_out:
-        row["competing_candidate_ids"] = sorted(candidate_claims[row["sku"]] - {
-            row["posokanei_id"]})
+        row["competing_candidate_ids"] = sorted(set().union(*(
+            candidate_claims[(item["region"], row["sku"])]
+            for item in row["observations"])) - {row["posokanei_id"]})
     queue_out.sort(key=lambda row: (
         bool(row["duplicate_baseline_ids"] or row["competing_candidate_ids"]
              or row["claimed_by_other_baseline_id"]),

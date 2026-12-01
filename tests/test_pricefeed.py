@@ -24,7 +24,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from pricefeed.ab import Candidate, Quote, collect_ab
-from pricefeed.api import make_handler
+from pricefeed.api import make_handler, serve
 from pricefeed.cli import main
 from pricefeed.coverage import _keys, _numbers, _pack_signature, audit_capture, review_queue
 from pricefeed.feed import import_csv
@@ -382,6 +382,8 @@ class StorageTests(unittest.TestCase):
             self.assertEqual((reviewed["linked_products"], reviewed["reviewed_link_count"]), (1, 1))
             self.assertEqual(reviewed["unresolved_by_reason"], {"claimed_by_reviewed_link": 1})
             self.assertEqual(reviewed["links"][0]["review_note"], "Pack verified")
+            self.assertEqual(review_queue(db, reviewed), [])
+            self.assertEqual(review_queue(db, reviewed, include_claimed=True)[0]["sku"], "12345")
 
             rejected_file = Path(tmp) / "rejected.csv"
             rejected_file.write_text("posokanei_id,sku,source_url,decision,note\n"
@@ -494,6 +496,26 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(rows[0]["duplicate_baseline_ids"], ["p2"])
         self.assertEqual(rows[0]["competing_candidate_ids"], ["p2"])
 
+    def test_regional_queue_names_an_already_claimed_hub_sku(self):
+        audit = {"retailer": "sklavenitis", "links": [
+            {"posokanei_id": "p1", "posokanei_name": "BRAND Soap 100g",
+             "posokanei_price_cents": 100, "retailer_sku": "123",
+             "source_url": "https://www.sklavenitis.gr/a/b/", "method": "reviewed_link"}],
+            "unresolved": [{"id": "p2", "name": "BRAND Soap 100g", "price_cents": 100}],
+            "baseline_priced_count": 2, "snapshot_id": 1,
+            "snapshot_observed_at": NOW, "retailer_quote_count": 1,
+            "linked_products": 1}
+        suggestion = {"posokanei_id": "p2", "posokanei_name": "BRAND Soap 100g",
+                      "posokanei_price_cents": 100, "sku": "123",
+                      "source_url": "https://www.sklavenitis.gr/a/b/",
+                      "title_score": 1.0, "same_numeric_tokens": True,
+                      "same_pack": True, "retailer_name": "BRAND Soap 100g",
+                      "retailer_price_cents": 100, "same_price": True}
+        summary, rows = combine_regional_audits({"attica": (audit, [suggestion])})
+        self.assertEqual(summary["confirmed_baseline_count"], 1)
+        self.assertEqual(rows[0]["claimed_baseline_ids"], ["p1"])
+        self.assertTrue(rows[0]["claimed_by_other_baseline_id"])
+
     def test_comparison_excludes_changed_units_from_price_movement(self):
         with tempfile.TemporaryDirectory() as tmp, closing(open_db(Path(tmp) / "prices.db")) as db:
             first = publish(db, candidate(3))
@@ -548,6 +570,81 @@ class StorageTests(unittest.TestCase):
 
 
 class ApiTests(unittest.TestCase):
+    def test_server_rejects_mislabeled_regional_database_before_listening(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "patras.db"
+            with closing(open_db(path)) as db:
+                quote_row = Quote("sklavenitis", "12345", "Example 100g", 145, "EUR", "τεμ.",
+                                  "https://www.sklavenitis.gr/a/b/", NOW)
+                publish(db, Candidate("sklavenitis", "retailer_storefront",
+                                      "https://www.sklavenitis.gr/",
+                                      "storefront_categories_unverified", "sklavenitis:hub:patras",
+                                      NOW, 1, 1, (quote_row,)))
+            with self.assertRaisesRegex(ValueError, "attica database has no matching"):
+                serve(Path(tmp) / "main.db", port=0, region_dbs={"attica": path})
+
+    def test_region_aware_reads_keep_hub_prices_separate_and_require_region(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main_db = root / "main.db"
+            with closing(open_db(main_db)) as db:
+                publish(db, candidate(3))
+            regions = {name: root / f"{name}.db" for name in ("attica", "patras")}
+            for name, price in (("attica", 120), ("patras", 145)):
+                with closing(open_db(regions[name])) as db:
+                    quote_row = Quote("sklavenitis", "12345", "Example 100g", price, "EUR", "τεμ.",
+                                      "https://www.sklavenitis.gr/a/b/", NOW,
+                                      context=f"sklavenitis_hub_{1 if name == 'attica' else 14}")
+                    publish(db, Candidate("sklavenitis", "retailer_storefront",
+                                          "https://www.sklavenitis.gr/",
+                                          "storefront_categories_unverified", f"sklavenitis:hub:{name}",
+                                          NOW, 1, 1, (quote_row,)))
+            server = ThreadingHTTPServer(("127.0.0.1", 0),
+                                         make_handler(main_db, regions, "http://localhost:3000"))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{server.server_port}"
+                with urlopen(base + "/v1/status") as response:
+                    status = json.load(response)
+                self.assertEqual([x["retailer"] for x in status["retailers"]], ["ab"])
+                self.assertEqual([x["region"] for x in status["regional_snapshots"]],
+                                 ["attica", "patras"])
+                for name, price in (("attica", 120), ("patras", 145)):
+                    with urlopen(base + f"/v1/quotes?retailer=sklavenitis&region={name}") as response:
+                        payload = json.load(response)
+                    self.assertEqual(payload["snapshot"]["region"], name)
+                    self.assertEqual(payload["items"][0]["price_cents"], price)
+                    with urlopen(base + f"/v1/quotes/sklavenitis/12345?region={name}&snapshot_id=1") as response:
+                        item = json.load(response)
+                    self.assertEqual(item["item"]["price_cents"], price)
+                    with urlopen(base + f"/v1/snapshots?retailer=sklavenitis&region={name}") as response:
+                        history = json.load(response)
+                    self.assertEqual(history["items"][0]["region"], name)
+                for path, error in (("/v1/quotes?retailer=sklavenitis", "region_required"),
+                                    ("/v1/quotes/sklavenitis/12345", "region_required"),
+                                    ("/v1/snapshots?retailer=sklavenitis", "region_required"),
+                                    ("/v1/quotes?retailer=ab&region=patras", "invalid_query")):
+                    with self.assertRaises(HTTPError) as invalid:
+                        urlopen(base + path)
+                    self.assertEqual(invalid.exception.code, 400)
+                    self.assertEqual(json.load(invalid.exception)["error"], error)
+                    invalid.exception.close()
+                with urlopen(base + "/v1/quotes?retailer=ab") as response:
+                    self.assertEqual(json.load(response)["snapshot"]["retailer"], "ab")
+                from urllib.request import Request
+                request = Request(base + "/v1/status", headers={"Origin": "http://localhost:3000"})
+                with urlopen(request) as response:
+                    self.assertEqual(response.headers["Access-Control-Allow-Origin"],
+                                     "http://localhost:3000")
+                request = Request(base + "/v1/status", headers={"Origin": "https://other.example"})
+                with urlopen(request) as response:
+                    self.assertIsNone(response.headers.get("Access-Control-Allow-Origin"))
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2)
+
     def test_saved_quote_search_is_accent_insensitive_and_paginated(self):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "prices.db"
@@ -595,6 +692,7 @@ class ApiTests(unittest.TestCase):
             try:
                 base = f"http://127.0.0.1:{server.server_port}"
                 with urlopen(base + "/v1/quotes?retailer=ab&limit=2") as response:
+                    self.assertIsNone(response.headers.get("Access-Control-Allow-Origin"))
                     data = json.load(response)
                 self.assertEqual(data["snapshot"]["coverage_mode"], "pilot_sample")
                 self.assertEqual(data["snapshot"]["requested_count"], 3)
