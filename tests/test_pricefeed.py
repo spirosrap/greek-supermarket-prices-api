@@ -947,6 +947,15 @@ class StorageTests(unittest.TestCase):
 
 
 class ApiTests(unittest.TestCase):
+    def test_committed_attica_group_seed_is_valid(self):
+        path = Path(__file__).resolve().parents[1] / "examples" / "attica-reviewed-product-groups.json"
+        index = load_product_groups(path)
+        self.assertEqual(len(index.groups), 14)
+        self.assertEqual(len(index.by_source), 28)
+        self.assertEqual({(member.retailer, member.region)
+                          for group in index.groups.values() for member in group.members},
+                         {("ab", None), ("sklavenitis", "attica")})
+
     def test_reviewed_product_group_survives_price_change_but_stops_on_identity_change(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

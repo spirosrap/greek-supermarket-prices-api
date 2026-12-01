@@ -102,7 +102,7 @@ pricefeed serve --db .local/ab-full.db --require-snapshot ab=ab:sitemap-all \
 curl -fsS 'http://127.0.0.1:8765/v1/identity-links?retailer=ab&limit=10'
 ```
 
-For **PosoKanei-independent cross-retailer comparison**, `serve --product-groups .local/product-groups.json` accepts only explicitly reviewed groups of this API's `source_product_id` values. Each group has a stable `pg1_` ID, an evidence note, and at least two members from different retailers. Each member records the exact saved name, optional manufacturer, and source URL at review time. Group reads recheck those identity fields against the latest saved quotes while allowing price changes. A missing or changed member returns HTTP 503 for that group, and `/readyz` reports a `product_groups` check with `needs_review` state; raw quotes remain available. Groups are never inferred from similar names or prices. Group prices retain each retailer's own unit and context; consumers must compare compatible packs and units. The [first local two-group trial](docs/INDEPENDENT_PRODUCT_GROUPS_2026-12-01.md) records its limited evidence.
+For **PosoKanei-independent cross-retailer comparison**, `serve --product-groups examples/attica-reviewed-product-groups.json` accepts only explicitly reviewed groups of this API's `source_product_id` values. Each group has a stable `pg1_` ID, an evidence note, and at least two members from different retailers. Each member records the exact saved name, optional manufacturer, and source URL at review time. Group reads recheck those identity fields against the latest saved quotes while allowing price changes. A missing or changed member returns HTTP 503 for that group, and `/readyz` reports a `product_groups` check with `needs_review` state; raw quotes remain available. Groups are never inferred from similar names or prices. Group prices retain each retailer's own unit and context; consumers must compare compatible packs and units. The [14-group Attica pilot](docs/INDEPENDENT_PRODUCT_GROUPS_2026-12-01.md) records its limited evidence; it does not establish a shared GTIN or catalog-wide match rate.
 
 ```json
 {"groups":[{"group_id":"pg1_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -118,7 +118,7 @@ For **PosoKanei-independent cross-retailer comparison**, `serve --product-groups
 ```bash
 pricefeed serve --db .local/ab-full.db --require-snapshot ab=ab:sitemap-all \
   --region-db attica=.local/skl-attica.db \
-  --product-groups .local/product-groups.json
+  --product-groups examples/attica-reviewed-product-groups.json
 ```
 
 Generate a retailer-only, **unconfirmed** AB/Sklavenitis review queue from saved snapshots:
@@ -126,7 +126,7 @@ Generate a retailer-only, **unconfirmed** AB/Sklavenitis review queue from saved
 ```bash
 pricefeed review-groups --ab-db .local/ab-full.db \
   --skl-db .local/skl-attica.db --region attica \
-  --groups .local/product-groups.json \
+  --groups examples/attica-reviewed-product-groups.json \
   --rejections .local/group-rejections.csv \
   --output .local/group-review-queue.csv
 ```
