@@ -9,6 +9,7 @@ from gzip import decompress
 from hashlib import sha256
 from math import ceil
 import re
+from typing import Callable
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 from xml.etree import ElementTree
@@ -128,13 +129,17 @@ def _quote(row: dict, source_url: str, observed_at: str) -> Quote:
                  "EUR", unit.strip(), source_url, observed_at, row.get("available") is not False)
 
 
-def collect_ab(http: SourceHTTP, max_products: int = 24, batch_size: int = 12) -> Candidate:
-    if not (1 <= max_products <= 200 and 1 <= batch_size <= 25):
-        raise ValueError("Pilot collection allows 1-200 products in batches of 1-25")
+def collect_ab(http: SourceHTTP, max_products: int | None = 24, batch_size: int = 12,
+               progress: Callable[[int, int], None] | None = None) -> Candidate:
+    if not (1 <= batch_size <= 25) or (max_products is not None and not 1 <= max_products <= 200):
+        raise ValueError("Collection allows samples of 1-200 products in batches of 1-25")
     product_urls = discover_product_urls(http)
     all_codes = sorted(product_urls, key=lambda code: sha256(code.encode()).digest())
-    selected = sorted(all_codes[:max_products])
-    if len(selected) < max_products:
+    full = max_products is None
+    if full and len(all_codes) > 25_000:
+        raise SourceUnavailable("Retailer sitemap exceeds the full-collection safety limit")
+    selected = sorted(all_codes if full else all_codes[:max_products])
+    if not full and len(selected) < max_products:
         raise SourceUnavailable("Retailer sitemap has fewer products than requested")
     observed_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     quotes: dict[str, Quote] = {}
@@ -143,6 +148,7 @@ def collect_ab(http: SourceHTTP, max_products: int = 24, batch_size: int = 12) -
         payload = {"operationName": "GetProductsDetails", "query": QUERY,
                    "variables": {"productCodes": batch, "lang": "gr", "inStockOnly": False}}
         result = http.post_json(GRAPHQL_URL, payload, "GetProductsDetails")
+        observed_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         if result.get("errors"):
             raise SourceUnavailable("Retailer product request returned GraphQL errors")
         rows = (result.get("data") or {}).get("products")
@@ -158,8 +164,12 @@ def collect_ab(http: SourceHTTP, max_products: int = 24, batch_size: int = 12) -
             if row.get("price") is None:
                 continue
             quotes[sku] = _quote(row, product_urls[sku], observed_at)
-    if len(quotes) < max(1, ceil(max_products * 0.9)):
-        raise SourceUnavailable(f"Only {len(quotes)} of {max_products} sampled products had valid prices")
-    return Candidate("ab", "retailer_storefront", GRAPHQL_URL, "pilot_sample",
-                     f"ab:sitemap-hash-sample:{max_products}", observed_at,
+        if progress:
+            progress(min(offset + len(batch), len(selected)), len(selected))
+    if len(quotes) < max(1, ceil(len(selected) * 0.9)):
+        raise SourceUnavailable(f"Only {len(quotes)} of {len(selected)} products had valid prices")
+    scope = "storefront_sitemap_unverified" if full else "pilot_sample"
+    selection_key = "ab:sitemap-all" if full else f"ab:sitemap-hash-sample:{max_products}"
+    return Candidate("ab", "retailer_storefront", GRAPHQL_URL, scope,
+                     selection_key, observed_at,
                      len(product_urls), len(selected), tuple(quotes[sku] for sku in sorted(quotes)))

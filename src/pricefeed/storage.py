@@ -50,6 +50,13 @@ def open_db(path: Path) -> sqlite3.Connection:
     return connection
 
 
+def open_read_db(path: Path) -> sqlite3.Connection:
+    """Open an existing database without creating or changing it."""
+    connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
 def publish(connection: sqlite3.Connection, candidate: Candidate) -> int:
     if not candidate.quotes or len(candidate.quotes) > candidate.requested_count:
         raise ValueError("Candidate count is invalid")
@@ -62,11 +69,18 @@ def publish(connection: sqlite3.Connection, candidate: Candidate) -> int:
     try:
         connection.execute("BEGIN IMMEDIATE")
         previous = connection.execute(
-            "SELECT quote_count FROM snapshots WHERE retailer=? ORDER BY id DESC LIMIT 1",
+            "SELECT id, quote_count, selection_key FROM snapshots WHERE retailer=? ORDER BY id DESC LIMIT 1",
             (candidate.retailer,),
         ).fetchone()
         if previous and len(candidate.quotes) < previous["quote_count"] * 0.9:
             raise ValueError("Candidate coverage fell more than 10% below the previous snapshot")
+        if previous and candidate.selection_key == previous["selection_key"]:
+            previous_skus = {row["sku"] for row in connection.execute(
+                "SELECT sku FROM quotes WHERE snapshot_id=?", (previous["id"],)
+            )}
+            retained = sum(quote.sku in previous_skus for quote in candidate.quotes)
+            if retained * 100 < previous["quote_count"] * 95:
+                raise ValueError("Candidate retained fewer than 95% of previous product IDs")
         row = connection.execute(
             "INSERT INTO snapshots(retailer,source_kind,source_ref,scope,selection_key,observed_at,"
             "published_at,discovered_count,requested_count,quote_count) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -100,6 +114,22 @@ def latest_all(connection: sqlite3.Connection) -> list[sqlite3.Row]:
         "SELECT s.* FROM snapshots s JOIN "
         "(SELECT retailer, MAX(id) id FROM snapshots GROUP BY retailer) m ON s.id=m.id ORDER BY s.retailer",
     ).fetchall()
+
+
+def snapshot_by_id(connection: sqlite3.Connection, retailer: str, snapshot_id: int) -> sqlite3.Row | None:
+    return connection.execute(
+        "SELECT * FROM snapshots WHERE retailer=? AND id=?", (retailer, snapshot_id),
+    ).fetchone()
+
+
+def list_snapshots(connection: sqlite3.Connection, retailer: str, limit: int,
+                   before_id: int | None) -> tuple[list[sqlite3.Row], int | None]:
+    rows = connection.execute(
+        "SELECT * FROM snapshots WHERE retailer=? AND (? IS NULL OR id<?) "
+        "ORDER BY id DESC LIMIT ?", (retailer, before_id, before_id, limit + 1),
+    ).fetchall()
+    next_before_id = rows[limit - 1]["id"] if len(rows) > limit else None
+    return rows[:limit], next_before_id
 
 
 def quote_to_dict(row: sqlite3.Row) -> dict:
