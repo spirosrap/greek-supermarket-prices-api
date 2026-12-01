@@ -30,3 +30,5 @@ The previous review queue required the leading substantial PosoKanei title word 
 The fallback supplies suggestions for 102 of the remaining IDs after the 18 newly confirmed links. It retained every earlier suggestion. Reviewers must check source pages, brand, variant, pack, and competing SKU claims before recording a local `--links` decision. A matching price alone is not proof of identity.
 
 The next high-value work is to review these flagged parent-brand and sub-brand suggestions and the globally ambiguous product names, then investigate the 468 listings with no suggestion. Later-day freshness and location/promotion semantics still need separate validation before consumer use.
+
+A later [focused review](AB_FOCUSED_REVIEW_2026-12-01.md) accepted 15 additional links locally, bringing the reviewed audit to 1,034 confirmed priced listings. The automatic rule remains at 1,019.
