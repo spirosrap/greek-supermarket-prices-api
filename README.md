@@ -14,6 +14,7 @@ Retailer snapshots and `/v1/quotes` form this project's own source catalogue. Co
 | --- | --- | --- | --- |
 | AB Vasilopoulos | Public product sitemap and storefront request | 24-product sample by default; explicit full sitemap pass | Third same-day full local run saved 15,301 priced SKUs with manufacturer; 1,019 of 3,631 priced PosoKanei AB listings linked before the later review batches, 2,085 with 1,066 additional local reviews, 1,546 unresolved; multi-day freshness and completeness remain unverified |
 | Sklavenitis | Public product sitemap, category pages, and public region previews | Explicit full local passes; no production schedule | Five eMarket hubs saved 17,157 distinct priced SKUs in separate local databases; 3,328 of 6,111 PosoKanei priced listings conservatively linked in at least one hub after a focused review, 2,783 unresolved |
+| My Market | Public product-page structured offers | Three fixed packages | Local pilot |
 | Retailer feeds | Explicit CSV import | Supplied file only; completeness unverified | Import path ready, no partner feed connected |
 
 AB's own [robots file](https://www.ab.gr/robots.txt) currently permits the sitemap and storefront request used here. The [AB Eshop terms](https://www.ab.gr/termsConditions-shop) describe product and price presentation and AB's rights in its site content. This project stores price facts, product names, source links, and observation times; it does not copy retailer images or descriptions. The collector identifies itself, has a minimum request interval, stops on 403/429, and does not use accounts, rotating proxies, or browser fingerprint spoofing. Source access and reuse conditions need review before expanding collection or publishing a full data feed.
@@ -28,6 +29,7 @@ Python 3.11 or newer is required. Runtime dependencies are limited to the standa
 python3.12 -m venv .venv
 . .venv/bin/activate
 python -m pip install -e .
+pricefeed collect-mymarket
 pricefeed collect-ab --max-products 24 --batch-size 12
 pricefeed collect-ab --full --batch-size 25
 pricefeed collect-sklavenitis --full
@@ -69,6 +71,8 @@ The command reports one-to-one conservative title/pack links, price agreements, 
 For AB's PosoKanei capture, pass `--retailer ab --baseline-retailer ab_vasilopoulos`. AB snapshots conservatively link a unique source manufacturer-plus-title, including reordered words or unit-normalized tokens with an equal explicit pack. A separate narrow rule handles a PosoKanei parent brand followed by AB's exact manufacturer and title. Price agreement is reported separately. With `--review-queue`, AB suggestions search both the source title and its manufacturer, since the storefront title often omits the brand; the CSV includes `retailer_manufacturer`. A guarded fallback marks suggestions missing the leading title word with `lead_token_present=false`. If the title search finds nothing, `candidate_strategy` distinguishes a unique same-price/pack candidate with an exact manufacturer (`brand_price_pack`) from one with a title score of at least 0.5 (`price_pack_title`). These candidates remain unconfirmed, even when price, pack and brand agree. The [manufacturer cross-check](docs/AB_MANUFACTURER_CROSSCHECK_2026-12-01.md) explains why a brand-blind title match is unsafe. The [full manufacturer audit](docs/AB_FULL_MANUFACTURER_2026-12-01.md), [parent-brand follow-up](docs/AB_PARENT_BRAND_REVIEW_2026-12-01.md), and [fallback review](docs/AB_FALLBACK_REVIEW_2026-12-01.md) record the local results.
 
 For a combined review of separately saved regional snapshots, run `audit-posokanei-regions` with repeated `--region HUB=DB` and optional hub-specific `--links HUB=CSV`. It keeps each hub's observed price separate, deduplicates candidate SKUs across hubs, flags competing baseline IDs and candidates already claimed by another baseline ID in the same hub, and writes a local review queue. Explicit g/kg and ml/l pack equivalence can add suggestions when titles differ; it never confirms a link. The [regional review note](docs/SKLAVENITIS_REGIONAL_REVIEW_2026-12-01.md) gives the five-hub command and measured split.
+
+My Market collection makes four requests, one for the retailer’s [robots file](https://www.mymarket.gr/robots.txt) and one per package. The sample includes a 500 g pasta package, a single 200 g yogurt and a three-pack of lactose-free yogurt. The collector checks the SKU, canonical product URL, currency, offer validity and stock status. If any package fails validation, the API keeps the previous My Market snapshot.
 
 For a retailer-supplied feed, use UTF-8 CSV with `sku,name,price_eur,price_unit,observed_at,source_url` columns. `currency` (EUR) and `available` (`true` or `false`) are optional. Each observation needs a timezone-aware timestamp and a public HTTPS source URL:
 

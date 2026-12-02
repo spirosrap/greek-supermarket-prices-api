@@ -32,6 +32,7 @@ from pricefeed.feed import import_csv
 from pricefeed.group_review import group_review_queue, read_group_rejections
 from pricefeed.group_pages import _gtins, check_group_pages, read_group_queue, sample_group_queue
 from pricefeed.groups import load_product_groups
+from pricefeed.mymarket import read_package
 from pricefeed.http import SourceHTTP, SourceUnavailable
 from pricefeed.regional import combine_regional_audits
 from pricefeed.sklavenitis import parse_product
@@ -268,6 +269,21 @@ class AdapterTests(unittest.TestCase):
                 return response
         with self.assertRaisesRegex(SourceUnavailable, "valid prices"):
             collect_ab(Incomplete(), max_products=2, batch_size=2)
+
+    def test_package_offer_belongs_to_requested_sku_and_is_current_in_athens(self):
+        url = "https://www.mymarket.gr/example"
+        offer = {"@type": "Offer", "url": url, "priceValidUntil": "2026-12-02",
+                 "priceCurrency": "EUR", "price": "1.38", "availability": "OutOfStock"}
+        product = {"@type": "Product", "url": url, "sku": "234001", "name": "Pasta", "offers": offer}
+        raw = ('<script type="application/ld+json">' + json.dumps({"@graph": [product]})
+               + "</script>").encode()
+        seen = "2026-12-02T21:59:00Z"
+        quote = read_package(raw, "234001", url, seen)
+        self.assertEqual((quote.price_cents, quote.available, quote.price_unit), (138, False, "package"))
+        with self.assertRaisesRegex(SourceUnavailable, "missing or ambiguous"):
+            read_package(raw, "123456", url, seen)
+        with self.assertRaisesRegex(SourceUnavailable, "expired"):
+            read_package(raw, "234001", url, "2026-12-02T22:00:00Z")
 
     def test_source_403_is_not_retried(self):
         from unittest.mock import patch
