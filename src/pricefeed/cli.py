@@ -11,6 +11,7 @@ import sqlite3
 import sys
 from urllib.parse import urlparse
 
+from .mymarket import collect_mymarket
 from .ab import collect_ab
 from .api import serve, snapshot_info
 from .coverage import audit_capture, review_queue
@@ -45,6 +46,8 @@ def main(argv: list[str] | None = None) -> int:
     collection_size.add_argument("--full", action="store_true", help="Collect every product in AB's public sitemap")
     collect.add_argument("--batch-size", type=int, default=12)
     collect.add_argument("--interval", type=float, default=1.0)
+    market = sub.add_parser("collect-mymarket", help="Collect three My Market package offers")
+    market.add_argument("--db", type=Path, default=Path(".local/prices.db"))
     skl_collect = sub.add_parser("collect-sklavenitis", help="Collect a full anonymous eMarket category pass")
     skl_collect.add_argument("--full", action="store_true", required=True,
                              help="Explicitly request all products in the current category listing")
@@ -132,6 +135,13 @@ def main(argv: list[str] | None = None) -> int:
             candidate = collect_ab(SourceHTTP(interval=args.interval),
                                    None if args.full else args.max_products,
                                    args.batch_size, progress)
+            with closing(open_db(args.db)) as connection:
+                snapshot_id = publish(connection, candidate)
+                receipt = snapshot_info(connection.execute(
+                    "SELECT * FROM snapshots WHERE id=?", (snapshot_id,)).fetchone())
+            print(json.dumps(receipt, ensure_ascii=False, indent=2))
+        elif args.command == "collect-mymarket":
+            candidate = collect_mymarket(SourceHTTP(allowed_origin="www.mymarket.gr"))
             with closing(open_db(args.db)) as connection:
                 snapshot_id = publish(connection, candidate)
                 receipt = snapshot_info(connection.execute(

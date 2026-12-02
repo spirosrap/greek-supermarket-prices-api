@@ -35,7 +35,7 @@ class SourceHTTP:
                  allowed_origin: str = "www.ab.gr"):
         if interval < 0.5 or timeout <= 0:
             raise ValueError("A source needs at least 0.5 seconds between requests and a positive timeout")
-        if allowed_origin not in ("www.ab.gr", "www.sklavenitis.gr"):
+        if allowed_origin not in ("www.ab.gr", "www.sklavenitis.gr", "www.mymarket.gr"):
             raise ValueError("Unknown retailer origin")
         self.interval = interval
         self.timeout = timeout
