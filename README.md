@@ -20,6 +20,8 @@ AB's own [robots file](https://www.ab.gr/robots.txt) currently permits the sitem
 
 Prices are the anonymous storefront result, without a chosen delivery postcode; regional Sklavenitis diagnostics explicitly select a public eMarket hub. Availability is recorded separately. A listed price may not apply to a particular store, location, promotion, or time of purchase. The snapshot `coverage_mode` describes collection scope, not verified retailer completeness.
 
+AB quotes use the price payable for one unit by a shopper without a loyalty card. The collector checks a displayed reduction against the active one-item offer and records the regular price when a reduction requires membership or multiple items. It omits ambiguous discounts and marks an item available only when AB lists it as both available and in stock.
+
 ## Run locally
 
 Python 3.11 or newer is required. Runtime dependencies are limited to the standard library. Use a supported executable such as `python3.12` for the virtual environment.

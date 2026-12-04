@@ -24,7 +24,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from pricefeed.ab import Candidate, Quote, collect_ab
+from pricefeed.ab import Candidate, Quote, _one_pack_price, collect_ab
 from pricefeed.api import make_handler, parse_source_product_id, serve, source_quote
 from pricefeed.cli import main
 from pricefeed.coverage import _keys, _numbers, _pack_signature, audit_capture, review_queue
@@ -67,11 +67,11 @@ class FakeAB:
     def post_json(self, url: str, payload: dict, operation: str, limit: int = 0) -> dict:
         self.product_ids = payload["variables"]["productCodes"]
         return {"data": {"products": {"products": [
-            {"code": "10001", "name": "  Γάλα  ", "available": True,
+            {"code": "10001", "name": "  Γάλα  ", "available": True, "stock": {"inStock": True},
              "manufacturerName": "TEST BRAND",
-             "price": {"value": 1.2, "currencyIso": "EUR", "unit": "Κομμάτι"}},
-            {"code": "10002", "name": "Τυρί", "available": False,
-             "price": {"value": 2.45, "currencyIso": "EUR", "unit": "Κιλό"}},
+             "price": {"value": 1.2, "currencyIso": "EUR", "unit": "Κομμάτι", "showStrikethroughPrice": False}},
+            {"code": "10002", "name": "Τυρί", "available": True, "stock": {"inStock": False},
+             "price": {"value": 2.45, "currencyIso": "EUR", "unit": "Κιλό", "showStrikethroughPrice": False}},
         ]}}}
 
 
@@ -259,6 +259,31 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(result.scope, "storefront_sitemap_unverified")
         self.assertEqual(result.selection_key, "ab:sitemap-all")
         self.assertEqual(result.requested_count, result.discovered_count)
+
+    def test_ab_one_pack_price_checks_promotion_terms_and_displayed_amount(self):
+        price = {"value": 10.48, "showStrikethroughPrice": True, "discountedPriceFormatted": "€7,34"}
+        offer = {"promotionTypeCode": "BuyXGetPercentageOffAllProductsPromotion", "redemptionLevel": "MASS",
+                 "qualifyingCount": 1, "toDisplay": True, "percentageDiscount": 30,
+                 "fromDate": "03/12/26", "toDate": "13/12/26"}
+        observed = "2026-12-02T22:30:00Z"  # Already 3 December in Greece.
+        conditional = [{"redemptionLevel": "MEMBER"}, {"qualifyingCount": 2}, {"freeCount": 1},
+                       {"points": 250}, {"priceToBurn": 2}, {"toDisplay": False}]
+        for terms in conditional:
+            with self.subTest(terms=terms):
+                self.assertEqual(_one_pack_price(price, [offer | terms], observed), 1048)
+        self.assertEqual(_one_pack_price(price, [offer, offer | conditional[0]], observed), 734)
+        self.assertEqual(_one_pack_price(price | {"showStrikethroughPrice": False}, [offer], observed), 734)
+        self.assertEqual(_one_pack_price(price, [offer], "2026-12-13T22:10:00Z"), 1048)
+        self.assertEqual(_one_pack_price(price, [offer], "2026-12-02T21:59:59Z"), 1048)
+        self.assertIsNone(_one_pack_price(price, [], observed))
+        self.assertIsNone(_one_pack_price(price, [offer | {"toDate": "unknown"}], observed))
+        self.assertIsNone(_one_pack_price(price, [offer | {"restrictionType": "COUPON"}], observed))
+        for label in ("€6,00", "€7,34/kg", None):
+            with self.subTest(label=label):
+                self.assertIsNone(_one_pack_price(price | {"discountedPriceFormatted": label}, [offer], observed))
+        cash = offer | {"promotionTypeCode": None, "percentageDiscount": None,
+                        "simplePromotionMessage": "Προσφορά για όλους: Κερδίζεις 3,14€ με κάθε προϊόν"}
+        self.assertEqual(_one_pack_price(price, [cash], observed), 734)
 
     def test_missing_priced_rows_rejects_candidate(self):
         class Incomplete(FakeAB):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from gzip import decompress
 from hashlib import sha256
 from math import ceil
@@ -13,6 +13,7 @@ from typing import Callable
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 from xml.etree import ElementTree
+from zoneinfo import ZoneInfo
 
 from .http import SourceHTTP, SourceUnavailable, USER_AGENT
 
@@ -22,7 +23,14 @@ SITEMAP_INDEX = "https://www.ab.gr/sitemapgr/delhaizesitemapindex.xml"
 GRAPHQL_URL = "https://www.ab.gr/api/v1/"
 QUERY = """query GetProductsDetails($productCodes:[String!]!, $lang:String!, $inStockOnly:Boolean!) {
   products(productIds:$productCodes, lang:$lang, inStockOnly:$inStockOnly) {
-    products { code name url available manufacturerName price { value currencyIso unit } }
+    products {
+      code name url available manufacturerName stock { inStock }
+      price { value currencyIso unit discountedPriceFormatted showStrikethroughPrice }
+      potentialPromotions {
+        promotionTypeCode redemptionLevel qualifyingCount freeCount percentageDiscount
+        toDisplay restrictionType memberAccountId points priceToBurn fromDate toDate simplePromotionMessage
+      }
+    }
   }
 }"""
 NS = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
@@ -113,7 +121,63 @@ def _price_cents(value: object) -> int:
     return int(cents)
 
 
-def _quote(row: dict, source_url: str, observed_at: str) -> Quote:
+def _one_pack_price(price: dict, promotions: list, observed_at: str) -> int | None:
+    base = _price_cents(price.get("value"))
+    strike = price.get("showStrikethroughPrice")
+    label = price.get("discountedPriceFormatted")
+    if label is None:
+        return base if strike is False else None
+    if not isinstance(label, str):
+        return None
+    amount = re.fullmatch(r"€\s*((?:\d{1,3}(?:\.\d{3})+|\d+),\d{2})", label.strip())
+    if not amount:
+        return None
+    displayed = int(amount[1].replace(".", "").replace(",", ""))
+    if displayed == base:
+        return base
+    if not 0 < displayed < base or not promotions:
+        return None
+
+    # The crossed-out amount is a base price. The lower display price can also
+    # belong to a member or multi-buy offer, so check the terms for one pack.
+    observed = datetime.fromisoformat(observed_at.replace("Z", "+00:00"))
+    today = observed.astimezone(ZoneInfo("Europe/Athens")).date()
+    unverified = False
+    for promo in promotions:
+        if promo.get("toDisplay") is False:
+            continue
+        try:
+            if promo.get("fromDate") and datetime.strptime(promo["fromDate"], "%d/%m/%y").date() > today:
+                continue
+            if promo.get("toDate") and datetime.strptime(promo["toDate"], "%d/%m/%y").date() < today:
+                continue
+        except (TypeError, ValueError):
+            unverified = True
+            continue
+        if (promo.get("redemptionLevel") == "MEMBER" or promo.get("memberAccountId")
+                or (promo.get("qualifyingCount") or 0) > 1 or promo.get("freeCount")
+                or promo.get("points") or promo.get("priceToBurn")):
+            continue
+        unverified = True
+        if (promo.get("toDisplay") is not True or promo.get("redemptionLevel") != "MASS"
+                or promo.get("qualifyingCount") != 1 or promo.get("restrictionType")):
+            continue
+        if promo.get("promotionTypeCode") == "BuyXGetPercentageOffAllProductsPromotion":
+            rate = promo.get("percentageDiscount")
+            if isinstance(rate, (int, float)) and 0 < rate <= 100:
+                payable = Decimal(base) * (1 - Decimal(str(rate)) / 100)
+                if displayed == payable.quantize(Decimal(1), rounding=ROUND_HALF_UP):
+                    return displayed
+        # AB also describes cash savings in its customer-facing one-item terms.
+        saving = re.fullmatch(r"Προσφορά για όλους:\s*Κερδίζεις\s+(\d+(?:[,.]\d{1,2})?)\s*€\s+με κάθε προϊόν",
+                              promo.get("simplePromotionMessage") or "", re.IGNORECASE)
+        if saving and base - _price_cents(saving[1].replace(",", ".")) == displayed:
+            return displayed
+    # Use the regular price only when every reduction was explicitly conditional or inactive.
+    return None if unverified else base
+
+
+def _quote(row: dict, source_url: str, observed_at: str) -> Quote | None:
     sku = str(row.get("code", ""))
     if not CODE_PATTERN.search("/p/" + sku):
         raise SourceUnavailable("Retailer product ID was invalid")
@@ -129,8 +193,12 @@ def _quote(row: dict, source_url: str, observed_at: str) -> Quote:
     manufacturer = row.get("manufacturerName")
     if manufacturer is not None and (not isinstance(manufacturer, str) or len(manufacturer) > 160):
         raise SourceUnavailable("Retailer manufacturer name was invalid")
-    return Quote("ab", sku, name.strip(), _price_cents(price.get("value")),
-                 "EUR", unit.strip(), source_url, observed_at, row.get("available") is not False,
+    cents = _one_pack_price(price, row.get("potentialPromotions") or [], observed_at)
+    if cents is None:
+        return None
+    available = row.get("available") is True and (row.get("stock") or {}).get("inStock") is True
+    return Quote("ab", sku, name.strip(), cents,
+                 "EUR", unit.strip(), source_url, observed_at, available,
                  manufacturer=manufacturer.strip() if manufacturer else None)
 
 
@@ -168,7 +236,9 @@ def collect_ab(http: SourceHTTP, max_products: int | None = 24, batch_size: int 
                 raise SourceUnavailable("Retailer returned a duplicate or unrequested product")
             if row.get("price") is None:
                 continue
-            quotes[sku] = _quote(row, product_urls[sku], observed_at)
+            quote = _quote(row, product_urls[sku], observed_at)
+            if quote is not None:
+                quotes[sku] = quote
         if progress:
             progress(min(offset + len(batch), len(selected)), len(selected))
     if len(quotes) < max(1, ceil(len(selected) * 0.9)):
